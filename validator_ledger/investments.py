@@ -31,23 +31,6 @@ def unique(rows, key):
     return values
 
 
-def lifetimes(rows, key):
-    result = {}
-    for row in sorted(rows, key=lambda r: integer(r["start_slot"])):
-        start, end = row["start_slot"], row["end_slot"]
-        require(end is None or start < integer(end), "Invalid slot interval")
-        history = result.setdefault(row[key], [])
-        require(not history or history[-1]["end_slot"] is not None and history[-1]["end_slot"] <= start,
-                "Overlapping " + key + " lifetimes")
-        history.append(row)
-    return result
-
-
-def at(index, key, slot):
-    return next((r for r in index.get(key, ()) if r["start_slot"] <= slot
-                 and (r["end_slot"] is None or slot < r["end_slot"])), None)
-
-
 def leaders(rows, vote, removed, places):
     """Verified fixed-award cohort. A tie across the counterfactual cutoff stays open."""
     indexed = unique(rows, "vote")
@@ -73,5 +56,3 @@ def leaders(rows, vote, removed, places):
     return dict(rank=1 + sum(n > target["directed"] for n in competitors), cutoff=cutoff,
                 remaining_directed=remaining, rank_without=first, rank_without_last=last,
                 bonus_target=target["award"], dependent_target=loss)
-
-

@@ -243,3 +243,31 @@ def test_include_discovered_position_loads_history_without_allocation_fields(tmp
         p, = practical_kamino_positions.positions(root, vote)
         a, = p["allocations"]
         assert (a["start_date"], a["end_date"], a["allocation_pct"]) == ("2025-02-01", "2025-06-01", "25")
+
+
+def test_refused_kamino_saves_return_to_their_forms_and_change_nothing(tmp_path):
+    from urllib.parse import urlencode
+    from tests.server import Forms
+    from tests.test_forms import GENERIC, form_markup, stored
+    with local_server(tmp_path / "home") as web:
+        root = tmp_path / "synthetic"
+        demo(web, root)
+        before = stored(root)
+        cost = web.post(PAGE, "p-capital-cost", dict(month="2024-12", avoidable_expenses_usd="12",
+                        evidence="Kept cost basis"), expected=400).decode()
+        again = form_markup(cost, "p-capital-cost")
+        assert "Select a reporting month" in again and 'value="Kept cost basis"' in again and 'value="12"' in again
+        override = web.post(PAGE, "p-capital-override", dict(obligation="not an obligation", start_date="2025-02-01",
+                            end_date="2025-03-01", pnl_sol="1", evidence="Kept override basis"), expected=400).decode()
+        again = form_markup(override, "p-capital-override")
+        assert "Choose a selected obligation" in again and 'value="Kept override basis"' in again
+        # No discovered position is offered, so a forged include request has no form to return to. It carries the
+        # stamp of the position form, which guards the same record, so it reaches the include check itself.
+        forged = dict(Forms(web.get(PAGE)).actions["p-capital-position"], action="p-capital-include", obligation="not an obligation")
+        status, body = web.request("POST", "/action", urlencode(forged),
+                                   {"Content-Type": "application/x-www-form-urlencoded",
+                                    "Origin": "http://127.0.0.1:" + str(web.server.server_port)})
+        assert status == 400 and GENERIC.encode() in body and b"not an obligation" not in body
+        assert stored(root) == before
+        web.post(PAGE, "p-capital-cost", dict(month="2025-02", avoidable_expenses_usd="100", evidence="Corrected basis"))
+        assert stored(root) != before

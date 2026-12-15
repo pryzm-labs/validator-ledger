@@ -205,14 +205,3 @@ class FrozenEvidence:
         onchain.require(record["url"] == onchain.RPC and req["method"] == "getBlockTime"
                     and req["params"] == [slot], "Unexpected boundary request")
         return onchain.utc(self.read(name)["result"])
-
-
-def observations(evidence):
-    for epoch in onchain.EPOCHS:
-        facts, _ = onchain.inspect_commissions(evidence, epoch)
-        onchain.verify_commissions(facts)
-        end_slot = facts["inflation"]["effectiveSlot"]
-        start_slot = end_slot - 432000
-        start, end = evidence.boundary(start_slot), evidence.boundary(end_slot)
-        onchain.require(start < end == facts["effective_time"], "Conflicting epoch boundaries")
-        yield facts, start, end, (str(start_slot), str(end_slot))

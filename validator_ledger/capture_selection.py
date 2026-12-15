@@ -22,16 +22,3 @@ def active_sources(sources, replacements):
     """A correction supersedes only observations for which it has a value."""
     sources = set(sources)
     return {source for source in sources if not sources.intersection(replacements.get(source, ()))}
-
-
-def effective_observations(observations, replacements):
-    """Select terminal evidence for one covered field. Callers omit unavailable observations.
-
-    A value can describe an evidenced absence. The source name identifies a capture,
-    while the full reference distinguishes observations within that capture.
-    """
-    observations = list(observations)
-    sources = active_sources((ref.split("/", 1)[0] for ref, _ in observations), replacements)
-    return [(ref, value) for ref, value in observations if ref.split("/", 1)[0] in sources]
-
-

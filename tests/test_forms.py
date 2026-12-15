@@ -105,6 +105,10 @@ REJECTED = {
     "p-stake": (HISTORICAL_REVIEW, dict(period="2025-02", validator_active="-1", notes="Kept note"),
                 ('value="Kept note"', 'value="2025-02"'), "Use nonnegative SOL amounts", "validator_active"),
     "p-capital-settings": ("/stake?view=capital", dict(valuation="neither"), (), "Choose a Kamino valuation", "valuation"),
+    "p-map": (HISTORICAL_REVIEW, dict(role="Reward recipient", account=WALLET, start_date="2025-03-01", end_date="2025-02-01",
+                                      source="Kept mapping evidence"),
+              ('value="Kept mapping evidence"', '<option value="Reward recipient" selected>', 'value="2025-03-01"'),
+              "Enter an effective end date after the start.", ""),
 }
 
 
@@ -405,3 +409,26 @@ def test_a_rejected_allocation_edit_keeps_its_values_and_stays_an_edit(ledger):
     assert 'value="Kept allocation note"' in again and 'value="not a market"' in again and 'role="alert"' in again
     assert 'name="edit_start" value="2025-01-01"' in again
     assert stored(root) == before
+
+
+def test_a_monthly_import_and_finishing_setup_go_through_during_a_job(ledger, monkeypatch):
+    from validator_ledger.dashboard_profile import write_profile
+    web, root = ledger
+    write_profile(root, dict(read_profile(root), setup_pending=True))
+    upload = b"month,mainnet_usd\n2025-02,777\n"
+    finish = Forms(web.get("/overview")).actions["p-setup-done"]     # a tab opened before the fetch
+    release = blocked_job(web, monkeypatch)
+    try:
+        web.post("/monthly", "p-inputs", uploads=[("csv", "monthly.csv", upload)])
+        send(web, finish, 303)
+    except BaseException:
+        release.set()
+        raise
+    # Both are saved while the fetch still runs, and the fetch's own save keeps them.
+    assert read_profile(root)["job"]["state"] == "Running"
+    assert finance.read_months(root)["2025-02"]["mainnet_usd"] == "777"
+    assert "setup_pending" not in read_profile(root)
+    end_job(web, release)
+    after = read_profile(root)
+    assert after["job"]["state"] == "Complete" and "setup_pending" not in after
+    assert finance.read_months(root)["2025-02"]["mainnet_usd"] == "777"

@@ -10,9 +10,8 @@ from decimal import Decimal
 from urllib.parse import urlsplit
 
 from .evidence import admission
-from .allocation import apportion, month_start, next_month, utc
+from .allocation import utc
 from .evidence import child
-from .capture_selection import active_sources
 from .amounts import sol
 
 BENCH = "benchmarks-20261202"

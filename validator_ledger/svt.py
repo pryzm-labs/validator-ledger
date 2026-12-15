@@ -10,7 +10,7 @@ from http.client import HTTPException
 from dotenv import dotenv_values
 
 from .capture import _NoRedirect, _save_receipt
-from .evidence import private_root, screen_evidence
+from .evidence import screen_evidence
 
 ORIGIN = "https://api.svt.one"
 

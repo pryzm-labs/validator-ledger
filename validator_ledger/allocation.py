@@ -57,7 +57,3 @@ def apportion(units, start, end, zone, daily=False):
     for _, key in sorted(remainders)[:abs(units) - sum(amounts.values())]:
         amounts[key] += 1
     return {key: -n if units < 0 else n for key, n in amounts.items()}
-
-
-def allocate(units, start, end, zone=timezone.utc):
-    return apportion(units, utc(start), utc(end), zone)

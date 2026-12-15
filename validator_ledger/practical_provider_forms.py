@@ -8,7 +8,7 @@ from .allocation import utc
 from .dashboard_html import (button, grid, STATUS_LABELS, esc, form, input_field as field, page_destination, select_field as select, sol_amount, sol_text,
                              status_label, table_note)
 from .dashboard_profile import InputError
-from .amounts import require, sol
+from .amounts import sol
 
 COMPONENTS = {"direct": "Your direct stake", "pool_matching": "Dependent pool matching",
               "sfdp": "Dependent SFDP matching"}

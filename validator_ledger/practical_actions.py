@@ -12,7 +12,7 @@ from .dashboard_html import input_field as field
 from .dashboard_profile import InputError, reporting, text_field, write_profile
 from .evidence import _publish_blob, child, private_root
 from .amounts import json_bytes
-from .practical_dashboard import HISTORICAL_REVIEW, RATES, check_completed_month, monthly_url, table
+from .practical_dashboard import HISTORICAL_REVIEW, RATES, check_completed_month, table
 from .practical_jobs import refresh_validator_info, refresh_wallets, retrieve
 
 

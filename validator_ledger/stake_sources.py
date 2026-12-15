@@ -1,14 +1,10 @@
 """Read the reviewed historical Vault and Kamino formats from frozen bytes."""
-import csv
-import io
 import hashlib
 import json
 from decimal import Decimal
-from fractions import Fraction
 
 from .claims import decode58
 
-from .investments import unique
 from .amounts import require
 
 DIRECT_PROGRAM = "DStkUE3DjxBhVwEGNzv89eni1p7LpYuHSxxm1foggbEv"
@@ -19,17 +15,6 @@ def one(items):
     values = list(items)
     require(len(values) == 1, "Missing or ambiguous source observation")
     return values[0]
-
-
-def quantity(value):
-    n = Fraction(value)
-    require(n >= 0, "Negative position observation")
-    return round(n)
-
-
-def holdings(body, wallet):
-    rows = csv.DictReader(io.StringIO(body.decode("utf-8-sig")))
-    return quantity(one(r["balance"] for r in rows if r["wallet"] == wallet))
 
 
 def decode(body):
@@ -48,19 +33,3 @@ def direction(body, record, wallet, vote):
                 and decode58(ix["data"]) == hashlib.sha256(b"global:set_stake_target").digest()[:8]
                 for ix in msg["instructions"]), "Historical direction lacks supported signed instruction")
     return tx["slot"]
-
-
-def obligation(body, account, mint, timestamp):
-    data = decode(body)
-    require(data["obligation"] == account, "Kamino history names a different obligation")
-    row = one(r for r in data["history"] if r["timestamp"] == timestamp)
-    deposit, borrow = one(row["deposits"]), one(row["borrows"])
-    require(row["tag"] == 1 and deposit["mintAddress"] == mint and borrow["mintAddress"] == WSOL,
-            "Unsupported Multiply tag, collateral or borrowing asset")
-    values = row["obligationSolValues"]
-    gross, debt, equity = (Fraction(values[k]) for k in ("collateralValueSol", "debtValueSol", "netValueSol"))
-    require(abs(gross - debt - equity) < Fraction(1, 10**9), "Conflicting obligation marks")
-    return dict(collateral_units=quantity(deposit["amount"]), borrowed_lamports=quantity(borrow["amount"]),
-                marked_collateral_lamports=quantity(gross * 10**9), marked_debt_lamports=quantity(debt * 10**9))
-
-

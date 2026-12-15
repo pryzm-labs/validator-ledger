@@ -321,3 +321,140 @@ def test_leftovers_from_an_interrupted_save_are_cleared(tmp_path, monkeypatch):
     ready(monkeypatch, [record()])
     info.refresh(tmp_path, VOTE)
     assert sorted(p.name for p in tmp_path.iterdir()) == ["validator-info"]
+
+
+# The real request code, against a server on this computer: no stub between the app and the socket.
+
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import threading
+
+REAL = dict(_rpc=info._rpc, _open=info._open, _addresses=info._addresses)   # before conftest swaps them out
+
+
+@pytest.fixture
+def real_requests(monkeypatch):
+    """The real request functions. conftest's socket guard still refuses anything but this computer."""
+    for name, function in REAL.items():
+        monkeypatch.setattr(info, name, function)
+
+
+@contextmanager
+def local_site(reply):
+    """reply(path, body) -> (status, headers, bytes). Yields the server's http://127.0.0.1:port address."""
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def answer(self, body):
+            seen.append((self.command, self.path, dict(self.headers), body))
+            status, headers, data = reply(self.path, body)
+            self.send_response(status)
+            for key, value in headers.items():
+                self.send_header(key, value)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            self.answer(b"")
+
+        def do_POST(self):
+            self.answer(self.rfile.read(int(self.headers["Content-Length"])))
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}", seen
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def rpc_against(monkeypatch, status=200, headers=None, data=b""):
+    site = local_site(lambda path, body: (status, headers or {}, data))
+    url, seen = site.__enter__()
+    monkeypatch.setattr(info, "RPC", url)
+    return site, seen
+
+
+def test_the_rpc_call_posts_json_and_records_what_came_back(real_requests, monkeypatch):
+    answer = json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"value": 7}}).encode()
+    site, seen = rpc_against(monkeypatch, data=answer)
+    try:
+        result, raw, record = info._rpc("getAccountInfo", [VOTE])
+    finally:
+        site.__exit__(None, None, None)
+    assert result == {"value": 7} and raw == answer
+    assert record["http"] == 200 and record["bytes"] == len(answer)
+    assert record["sha256"] == hashlib.sha256(answer).hexdigest()
+    assert record["params"] == ["getAccountInfo", [VOTE]]
+    method, path, headers, body = seen[0]
+    assert method == "POST" and headers["Content-Type"] == "application/json"
+    assert headers["User-Agent"] == info.USER_AGENT and "Authorization" not in headers
+    assert json.loads(body) == {"jsonrpc": "2.0", "id": 1, "method": "getAccountInfo", "params": [VOTE]}
+
+
+@pytest.mark.parametrize("status, headers, data, message", [
+    (500, {}, b"busy", "Solana RPC answered HTTP 500."),
+    (302, {"Location": "https://elsewhere.example/"}, b"", "Solana RPC answered HTTP 302."),
+    (200, {}, b"<html>not json</html>", "Solana RPC sent an unreadable answer."),
+    (200, {}, b'{"jsonrpc":"2.0","id":1,"error":{"code":-32600}}', "Solana RPC returned an error."),
+    (200, {}, b'["a list"]', "Solana RPC returned an error."),
+])
+def test_a_bad_rpc_answer_becomes_a_short_problem(real_requests, monkeypatch, status, headers, data, message):
+    site, _ = rpc_against(monkeypatch, status, headers, data)
+    try:
+        with pytest.raises(ValueError) as caught:
+            info._rpc("getAccountInfo", [VOTE])
+    finally:
+        site.__exit__(None, None, None)
+    assert str(caught.value) == message
+
+
+def test_an_oversized_rpc_answer_is_refused(real_requests, monkeypatch):
+    monkeypatch.setattr(info, "LIMIT", 64)
+    site, _ = rpc_against(monkeypatch, data=json.dumps({"result": "x" * 100}).encode())
+    try:
+        with pytest.raises(ValueError, match="more data than expected"):
+            info._rpc("getAccountInfo", [VOTE])
+    finally:
+        site.__exit__(None, None, None)
+
+
+def test_an_rpc_nobody_answers_is_unreachable(real_requests, monkeypatch):
+    with local_site(lambda *_: (200, {}, b"")) as (url, _):
+        pass                                     # the port is closed again
+    monkeypatch.setattr(info, "RPC", url)
+    with pytest.raises(ValueError, match="could not be reached"):
+        info._rpc("getAccountInfo", [VOTE])
+
+
+def test_the_icon_request_returns_the_body_and_never_follows_a_redirect(real_requests):
+    pages = {"/v.png": (200, {"Content-Type": "image/png"}, PNG),
+             "/moved": (302, {"Location": "/v.png"}, b""),
+             "/gone": (404, {}, b"not here")}
+    with local_site(lambda path, body: pages[path]) as (url, seen):
+        deadline = info.monotonic() + 10
+        assert info._open(url + "/v.png", deadline)[::2] == (200, PNG)
+        status, headers, body = info._open(url + "/moved", deadline)
+        assert (status, headers["Location"], body) == (302, "/v.png", b"")
+        assert info._open(url + "/gone", deadline)[::2] == (404, b"")
+    assert [path for _, path, _, _ in seen] == ["/v.png", "/moved", "/gone"]
+    assert seen[0][2]["Accept"].startswith("image/png") and seen[0][2]["User-Agent"] == info.USER_AGENT
+
+
+def test_an_icon_request_after_the_deadline_is_not_sent(real_requests):
+    with local_site(lambda *_: (200, {}, PNG)) as (url, seen):
+        with pytest.raises(TimeoutError):
+            info._open(url + "/v.png", info.monotonic() - 1)
+    assert seen == []
+
+
+def test_this_computer_is_not_a_public_host(real_requests):
+    assert {address.split("%")[0] for address in info._addresses("localhost")} <= {"127.0.0.1", "::1"}
+    assert info._public("localhost") is False
+    assert info._public("") is False

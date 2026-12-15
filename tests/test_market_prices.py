@@ -99,3 +99,49 @@ def test_fetch_publishes_offline_price_coverage_and_replaces_manual_upload(tmp_p
         reports = web.get("/reports?view=prices")
         assert b"Historical market prices" in reports and b"672 / 672" in reports
         assert b"<td>Stale<button" in reports and b"Timestamp lookup. Last observation" in reports
+
+
+def test_a_reader_sees_the_last_saved_prices_while_a_fetch_is_writing(tmp_path, monkeypatch):
+    """Pages read the cache while a fetch writes it: the read neither waits for nor sees a half-written update."""
+    import threading
+    from time import monotonic
+    asset, start = market.ASSETS["SOL"], stamp("2025-02-01")
+    price = ["100"]
+
+    def transport(path, params, key):
+        if path.endswith("historical_price_unix"):
+            return json.dumps(dict(success=True, data=dict(value=price[0], updateUnixTime=stamp("2025-03-01") - 60))).encode()
+        at = max(start, params["time_from"] // 3600 * 3600)
+        items = [dict(unixTime=t, value=price[0]) for t in range(at, params["time_to"] + 1, 3600)]
+        if path.endswith("ohlcv"):
+            items = [dict(unix_time=r["unixTime"], c=price[0], v=1) for r in items]
+        return json.dumps(dict(success=True, data=dict(items=items))).encode()
+
+    monkeypatch.setattr(market, "credential", lambda: "synthetic")
+    monkeypatch.setattr(market, "_read", transport)
+    monkeypatch.setattr(market, "ASSETS", {"SOL": asset})
+    market.backfill(tmp_path, "2025-02", "2025-02", lambda *args: None)
+
+    inside, release, upsert = threading.Event(), threading.Event(), market._upsert
+
+    def held_open(db, rows):
+        upsert(db, rows)                  # the new rows are written but not committed
+        inside.set()
+        assert release.wait(30)
+    monkeypatch.setattr(market, "_upsert", held_open)
+    price[0] = "110"
+    writer = threading.Thread(target=market.backfill, args=(tmp_path, "2025-02", "2025-02", lambda *a: None),
+                              kwargs=dict(reingest=True))
+    writer.start()
+    try:
+        assert inside.wait(10)
+        began = monotonic()
+        during = market.snapshot(tmp_path, "2025-02", "2025-02")
+        assert monotonic() - began < 2
+        assert {q["price"] for q in during["hourly"].values()} == {"100"}
+    finally:
+        release.set()
+        writer.join(30)
+    monkeypatch.setattr(market, "_upsert", upsert)
+    after = market.snapshot(tmp_path, "2025-02", "2025-02")
+    assert {q["price"] for q in after["hourly"].values()} == {"110"}

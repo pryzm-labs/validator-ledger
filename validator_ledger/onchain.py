@@ -8,7 +8,6 @@ import time
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
-from urllib.parse import urlencode
 
 VOTE = "Chorus6Kis8tFHA7AowrPMcRJk3LbApHTYpgSNXzY5KE"
 SYSTEM = "11111111111111111111111111111111"
@@ -120,13 +119,6 @@ def balances(tx, address):
     return tx["meta"]["preBalances"][i], tx["meta"]["postBalances"][i]
 
 
-def signatures(store, name, address, count, before=None):
-    options = {"limit": count, "commitment": "finalized"}
-    if before:
-        options["before"] = before
-    return store.rpc(name, "getSignaturesForAddress", [address, options])
-
-
 def precompile_signatures(store, prefix, slot, block_transactions):
     """The first instruction-data byte counts signatures for these historical precompiles."""
     counts = []
@@ -149,78 +141,3 @@ def precompile_signatures(store, prefix, slot, block_transactions):
                     (number.bit_length() + 7) // 8, "big")[0]
                 counts.append(count)
     return counts
-
-
-def inspect_commissions(store, epoch):
-    prefix = f"{epoch}-"
-    r = one(store.rpc(prefix + "inflation", "getInflationReward",
-                      [[VOTE], {"epoch": epoch, "commitment": "finalized"}]))
-    boundary = r["effectiveSlot"]
-    require(r["epoch"] == epoch and boundary == (epoch + 1) * 432000, "unexpected effective slot")
-    t = store.rpc(prefix + "effective-time", "getBlockTime", [boundary])
-    cursor_block = store.rpc(prefix + "cursor", "getBlock",
-                             [boundary + 16, {"commitment": "finalized",
-                              "transactionDetails": "signatures", "rewards": False}])
-    cursor = cursor_block["signatures"][0]
-    history = signatures(store, prefix + "boundary-history", VOTE, 50, cursor)
-    i = next(i for i, x in enumerate(history) if x["slot"] < boundary)
-    require(i > 0, "missing post-boundary activity")
-    old, new = history[i], history[i - 1]
-    before = transaction(store, prefix + "before", old["signature"])
-    after = transaction(store, prefix + "after", new["signature"])
-    require(before["slot"] == old["slot"] < boundary <= new["slot"] == after["slot"],
-            "incorrect boundary transaction ordering")
-    window = {"previous_signature": old["signature"], "previous_slot": old["slot"],
-              "previous_post": balances(before, VOTE)[1], "next_signature": new["signature"],
-              "next_slot": new["slot"], "next_pre": balances(after, VOTE)[0]}
-
-    query = urlencode({"validator_vote_account": VOTE, "epoch": epoch,
-                       "stake_authority": SYSTEM, "limit": 2})
-    leaf = one(store.fetch(prefix + "leaf", f"{JITO}/staker_rewards?{query}")["rewards"])
-    require(leaf["validator_vote_account"] == leaf["claimant"] == VOTE and
-            leaf["stake_authority"] == leaf["withdraw_authority"] == SYSTEM and
-            leaf["epoch"] == epoch, "expected the validator self-claim")
-    status = leaf["claim_status_account"]
-    query = urlencode({"vote_account": VOTE, "epoch": epoch, "limit": 1})
-    agg = one(store.fetch(prefix + "pool", f"{JITO}/validator_rewards?{query}")["rewards"])
-    require(agg["vote_account"] == VOTE and agg["epoch"] == epoch and
-            agg["claim_status_account"] == status, "unexpected aggregate")
-    claims = signatures(store, prefix + "claim-history", status, 10)
-    require(0 < len(claims) < 10, "claim-history pagination needed")
-    # In these three examples the first finalized success involving this PDA creates it.
-    sig = next(x["signature"] for x in reversed(claims)
-               if x["confirmationStatus"] == "finalized" and x["err"] is None)
-    tx = transaction(store, prefix + "claim", sig)
-    msg = tx["transaction"]["message"]
-    ix = one(x for x in msg["instructions"] if x.get("programId") == TIP_PROGRAM)
-    distribution, onchain_status, recipient = ix["accounts"][1:4]
-    require(recipient == VOTE and onchain_status == status and
-            "Program log: Instruction: Claim" in tx["meta"]["logMessages"], "wrong claim accounts")
-    require(balances(tx, status)[0] == 0 < balances(tx, status)[1], "expected new claim status")
-    receipt = {"signature": sig, "slot": tx["slot"], "time": utc(tx["blockTime"]),
-               "distribution": distribution, "status": status, "recipient": recipient,
-               "distribution_balances": list(balances(tx, distribution)),
-               "recipient_balances": list(balances(tx, VOTE))}
-
-    facts = {"epoch": epoch, "inflation": r, "effective_time": utc(t), "boundary": window,
-             "jito_leaf": {"amount": leaf["amount"], "priority_fee_amount": leaf["priority_fee_amount"]},
-             "jito_pool": {"mev_revenue": agg["mev_revenue"], "mev_commission": agg["mev_commission"]},
-             "receipt": receipt}
-    return facts, cursor
-
-
-def verify_commissions(x):
-    r, w, leaf, pool, receipt = (x[k] for k in ("inflation", "boundary", "jito_leaf",
-                                                "jito_pool", "receipt"))
-    earned = x["epoch"]
-    amount = leaf["amount"]
-    require(r["epoch"] == earned and w["previous_slot"] < r["effectiveSlot"] <= w["next_slot"],
-            "mismatched inflation epoch")
-    require(w["next_pre"] - w["previous_post"] == r["amount"] and
-            w["next_pre"] == r["postBalance"], "inflation credit or balance mismatch")
-    d0, d1 = receipt["distribution_balances"]
-    v0, v1 = receipt["recipient_balances"]
-    require(receipt["recipient"] == VOTE and receipt["slot"] >= r["effectiveSlot"] and
-            amount == v1-v0 == d0-d1, "Jito payout differs from its earned leaf")
-    require(amount == pool["mev_revenue"] * pool["mev_commission"] // 10000,
-            "within-Jito aggregate differs from validator leaf")
