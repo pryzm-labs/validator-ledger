@@ -1,0 +1,34 @@
+[build-system]
+requires = ["uv_build==0.9.18"]
+build-backend = "uv_build"
+
+[project]
+name = "validator-ledger"
+version = "0.1.0"
+description = "Estimate the historical profitability of a Solana validator in a local dashboard."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "validator_ledger/fonts/OFL-*.txt"]
+requires-python = ">=3.9"
+dependencies = [
+    "python-dotenv==1.2.1",
+]
+
+[project.scripts]
+validator-ledger-dashboard = "validator_ledger.dashboard:main"
+
+[dependency-groups]
+dev = ["pytest==8.4.2", "pytest-xdist==3.8.0"]
+
+[tool.uv]
+default-groups = []
+
+[tool.uv.build-backend]
+module-root = ""
+namespace = true
+module-name = "validator_ledger"
+
+[tool.pytest.ini_options]
+addopts = "-p no:cacheprovider"
+markers = ["reads_keys: checks how keys are found; the price key stub is left off"]
+testpaths = ["tests"]

@@ -1,0 +1,10 @@
+"""Public mainnet accounts of an unrelated validator, used as fixed example inputs. Tests never fetch them."""
+
+VOTE = "steakxfubt37xYdvuXz7BV5Uhhhk1FyJx9zGHfDcTVr"
+WALLET = "244pbYAnCETRe2koFVUFiGCjXteBqzVb7ryPNcnMsgGZ"
+OLD_WALLET = "9qCyPu7sLjnwgcbHYY76eqvtjsrdDxis9nn1sjD8CyJo"
+MARKET = "7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF"
+OBLIGATION = "HuM3ZHL3RpnFRS8s5vxdcdYWfaDBpUYQfE3aVt6cFyNH"
+OLD_OBLIGATION = "4S2ie597xdmVkXecpbsJYEKet44Uwe6krxxL8DNnCNd7"
+VSOL = "vSoLxydx6akxyMD9XEcPvGYNGq6Nn66oqVb3UkGkei7"
+WSOL = "So11111111111111111111111111111111111111112"

@@ -1,0 +1,429 @@
+"""The Monthly ledger page: every month on one screen, with one month open for editing inside the table."""
+from decimal import Decimal
+
+from . import practical_finance as finance
+from . import practical_statement as model
+from .allocation import months
+from .dashboard_html import (button, grid, MONTH_PICKER_SCRIPT, PAGE_SWAP_SCRIPT, esc, form, submit_for, input_field as field, page_destination, scroll_table, status_label,
+                             select_field as select, table_note)
+from .dashboard_profile import InputError
+from .practical_dashboard import (EXPENSE_LABELS, fmt, heading, management_cell, view_line,
+                                  month_label, monthly_url, net_cell, panel, pnl_amount, result_cells, summary_table, table)
+
+# Every form lists costs in this order: the four infrastructure costs, then management.
+INFRASTRUCTURE = ("mainnet_usd", "testnet_usd", "rpc_software_usd", "other_usd")
+COST_ORDER = (*INFRASTRUCTURE, "management_usd")
+COST_LABELS = dict(zip(COST_ORDER, ("Mainnet", "Testnet", "RPC and software", "Other expenses", "Management invoice")))
+MONEY = {"annual_salary_usd", "hourly_usd", "day_rate_usd"}
+INCOMPLETE = '<span class="muted">Incomplete</span>'
+
+
+def alert(message):
+    return f'<p class="notice" role="alert">{esc(message)}</p>' if message else ""
+
+
+def typed(entered, action, names):
+    """What a rejected submission of this form carried, limited to the form's own fields."""
+    if not entered or entered.get("action") != action:
+        return {}
+    return {key: entered[key] for key in names if isinstance(entered.get(key), str)}
+
+
+def edit_field(entry, k):
+    if k in finance.FIELD_OPTIONS:
+        return select(heading(k), k, [(o, finance.OPTION_LABELS.get(o) or o.replace("_", " ").capitalize()) for o in finance.FIELD_OPTIONS[k]], entry.get(k, ""))
+    is_text = k in ("notes", "evidence", "responsibilities", "labor_evidence")
+    return field(heading(k), k, entry.get(k, ""), "text" if is_text else "decimal")
+
+
+def time_fields(entry):
+    """Hours and the rate that values them. The stylesheet shows only the fields the two selections use."""
+    pay_options = [(k, f"${amount:,.0f}/year · {k.capitalize()}") for k, amount in finance.BENCHMARKS.items()]
+    pay_options += [("annual", "Custom annual salary"), ("hourly", "Hourly rate"), ("day", "Contractor day rate")]
+    return ('<div class="field-grid operator-core">'
+            + select("Record hours by", "workload_basis", (("monthly", "Month"), ("weekly", "Working week")),
+                     entry["workload_basis"])
+            + field("Hours per month", "monthly_hours", entry["monthly_hours"], "decimal")
+            + field("Hours per working week", "weekly_hours", entry["weekly_hours"], "decimal")
+            + select("Value your time at", "compensation_basis", pay_options, entry["compensation_basis"])
+            + field("Annual salary", "annual_salary_usd", entry["annual_salary_usd"], "decimal", unit="USD")
+            + field("Hourly rate", "hourly_usd", entry["hourly_usd"], "decimal", unit="USD")
+            + field("Contractor day rate", "day_rate_usd", entry["day_rate_usd"], "decimal", unit="USD")
+            + field("Hours per contractor day", "hours_per_day", entry["hours_per_day"], "decimal") + '</div>')
+
+
+def schedule_fields(entry):
+    return grid(*(edit_field(entry, k) for k in ("full_time_hours_week", "weeks_per_year", "annual_hours")))
+
+
+def one_off_fields(entry):
+    return grid(*(edit_field(entry, k) for k in ("one_off_hours", "project_hours", "project_scope", "project_allocation_pct",
+                                                 "responsibilities", "labor_evidence")))
+
+
+def operator_inputs(entry):
+    return ('<h3>Operator time</h3>' + time_fields(entry)
+            + '<details class="input-disclosure"><summary>Schedule, one-off work and notes</summary>'
+            + '<h4>Working schedule</h4>' + schedule_fields(entry)
+            + '<h4>Additional work this month</h4>' + one_off_fields(entry) + '</details>')
+
+
+def number(text):
+    value = f"{Decimal(text):,f}"
+    return value.rstrip("0").rstrip(".") if "." in value else value
+
+
+def time_summary(values):
+    """Recurring operator time in one line, such as 10 h per working week at $150,000/year."""
+    weekly = values["workload_basis"] == "weekly"
+    hours = values["weekly_hours" if weekly else "monthly_hours"]
+    basis = values["compensation_basis"]
+    amount = {"annual": values["annual_salary_usd"], "hourly": values["hourly_usd"], "day": values["day_rate_usd"]}.get(basis)
+    if basis in finance.BENCHMARKS:
+        rate = f"${finance.BENCHMARKS[basis]:,.0f}/year"
+    elif not amount:
+        rate = "a rate not set"
+    else:
+        rate = (f"${Decimal(amount):,.0f}/year" if basis == "annual" else
+                f"${Decimal(amount):,.2f}/{'hour' if basis == 'hourly' else 'day'}")
+    return (f"{number(hours)} h per {'working week' if weekly else 'month'}" if hours else "Hours not set") + " at " + rate
+
+
+def recurring_summary(values):
+    def money(key):
+        return f"${Decimal(values[key]):,.2f}" if values[key] else "Not set"
+
+    fee = (f"{number(values['management_estimate_pct'])}% of gross revenue" if values["management_estimate_pct"] else
+           f"{money('management_usd')} each month" if values["management_usd"] else "Not set")
+    pairs = [("Mainnet", money("mainnet_usd")), ("Testnet", money("testnet_usd")),
+             ("RPC and software", money("rpc_software_usd")), ("Other", money("other_usd")), ("Management fee", fee),
+             ("Operator time", time_summary(values) if finance.own_time(values) else "Not set")]
+    return '<dl class="recurring-summary">' + ''.join(
+        f'<div><dt>{esc(label)}</dt><dd>{esc(value)}</dd></div>' for label, value in pairs) + '</dl>'
+
+
+def fill_source(inputs):
+    """The latest month whose own costs or time could start the recurring values."""
+    for month in sorted(inputs, reverse=True):
+        row = inputs[month]
+        if any(row[key] for key in (*INFRASTRUCTURE, "management_estimate_pct")) or finance.own_time(row):
+            return month
+    return ""
+
+
+def recurring_form(values, *, editing, fill="", error=""):
+    body = ('<p class="hint">Costs are per month. Blank means unknown; enter 0 for none.</p>'
+            '<div class="field-grid expense-inputs">'
+            + ''.join(field(COST_LABELS[key], key, values[key], "decimal", unit="USD") for key in INFRASTRUCTURE) + '</div>'
+            + '<div class="field-grid expense-inputs">'
+            + field("Fixed management amount", "management_usd", values["management_usd"], "decimal", unit="USD")
+            + field("Management fee (of gross revenue)", "management_estimate_pct", values["management_estimate_pct"],
+                    "decimal", unit="%")
+            + '</div><p class="hint">Enter one. A month’s own invoice replaces either.</p>'
+            + '<h3>Operator time</h3>' + time_fields(values)
+            + '<details class="input-disclosure"><summary>Working schedule</summary>' + schedule_fields(values) + '</details>'
+            + '<p class="hint">Changes apply to every month without its own entry, including earlier months.</p>'
+            + '<div class="actions">' + button("Save recurring values")
+            + ('<a class="secondary-action" href="/monthly#recurring" data-swap="#recurring">Cancel</a>' if editing else '')
+            + '</div>')
+    intro = "" if editing else ('<p>Enter what is the same most months. A month uses these unless you enter something '
+                                'different for it.</p>')
+    if fill:
+        intro += (f'<p><a href="/monthly?edit=recurring&amp;from={esc(fill)}#recurring">'
+                  f'Fill from {esc(month_label(fill))}</a></p>')
+    return intro + form("p-recurring", body, refill_values=False, swap=SAVE_SWAP)
+
+
+def recurring_panel(root, rows, query, recurring, *, entered=None, error=""):
+    """Recurring costs and time: a summary once set, the form while unset or being edited."""
+    blank = {key: finance.DEFAULTS.get(key, "") for key in finance.RECURRING_FIELDS}
+    editing = query.get("edit") == "recurring"
+    if recurring and not editing:
+        used = sum(bool(row["recurring_inputs"]) for row in rows)
+        saved = 'Recurring values saved. ' if query.get("saved") == "recurring" else ''
+        body = (recurring_summary(recurring)
+                + f'<p class="hint" role="status">{saved}Used by {used} of {len(rows)} months.</p>'
+                + '<a class="secondary-action" href="/monthly?edit=recurring#recurring" data-swap="#recurring">Edit</a>')
+    else:
+        inputs = finance.read_months(root)
+        values = dict(blank, **recurring)
+        source = query.get("from", "")
+        if not recurring and source in inputs:
+            values.update({key: inputs[source][key] for key in (*INFRASTRUCTURE, "management_estimate_pct")})
+            if finance.own_time(inputs[source]):
+                values.update({key: inputs[source][key] for key in finance.RECURRING_LABOR})
+        again = typed(entered, "p-recurring", finance.RECURRING_FIELDS)
+        values.update(again)
+        body = recurring_form(values, editing=bool(recurring), fill="" if recurring else fill_source(inputs),
+                              error=error if again else "")
+    return f'<section class="panel" id="recurring"><h2>Recurring costs and time</h2>{body}</section>'
+
+
+def missing_inputs(row):
+    """The costs and time the operator has still to enter for a month."""
+    items = [EXPENSE_LABELS[key] for key in row["missing_expenses"]]
+    if row["labor_value_usd"] is None:
+        items.append("Operator time")
+    return items
+
+
+def month_status(row):
+    """The month's status and, when inputs are missing, what they are."""
+    if row["operating_surplus_usd"] is not None and row["economic_profit_usd"] is not None:
+        return "Complete", []
+    if not row["recurring_inputs"] and not row["entered_inputs"]:
+        return "Not started", []
+    items = missing_inputs(row)
+    if row["net_usd"] is None:
+        items.append("Revenue in USD")
+    return ("Missing: " + ", ".join(items) if len(items) <= 3 else f"Missing {len(items)} inputs"), items
+
+
+def month_source(row):
+    recurring, entered = row["recurring_inputs"], row["entered_inputs"]
+    if recurring and entered:
+        return "Recurring + entered"
+    return "Recurring" if recurring else "Entered" if entered else ""
+
+
+def status_cell(row):
+    text, items = month_status(row)
+    if text == "Complete":
+        return esc(text)
+    # The words above are data that code compares; the label is only how the page shows them.
+    if text == "Not started":
+        return status_label("absent", "not started")
+    # Some inputs are in: a short label that never widens the table, with the full list in its note.
+    return status_label("partial", f"{len(items)} missing") + table_note("\n".join(items))
+
+
+def source_cell(row):
+    text = month_source(row)
+    if not text:
+        return fmt(None, "source")
+    if "+" in text:
+        return esc(text) + table_note("Recurring: " + ", ".join(row["recurring_inputs"])
+                                      + "\nEntered: " + ", ".join(row["entered_inputs"]))
+    return esc(text)
+
+
+def expenses_cell(row):
+    missing = row["missing_expenses"]
+    if len(missing) == len(EXPENSE_LABELS):
+        return fmt(None, "known_expenses_usd")
+    cell = fmt(row["known_expenses_usd"], "known_expenses_usd")
+    if missing:
+        cell += table_note("Known costs only. Missing " + ", ".join(EXPENSE_LABELS[key] for key in missing))
+    return cell
+
+
+# Opening a month also refreshes the view switch, which remembers the open month. It is the same height either way.
+MONTH_SWAP = "#months,#monthly-options"
+# A save answers with the whole page: every total, status and form stamp on it may have changed.
+SAVE_SWAP = ".page"
+
+
+def months_table(rows, recorded, *, open_month="", editor="", pending=()):
+    estimated = rows is not recorded
+    heads = ["Month", "Status", "Source", *(("Recorded net", "Estimated net") if estimated else ("Net protocol",)),
+             "Expenses", heading("operating_surplus_usd"), "Operator time", heading("economic_profit_usd")]
+    original = {row["month"]: row for row in recorded}
+    body = ""
+    for row in rows:
+        month = row["month"]
+        name = esc(month_label(month))
+        name = f'<a href="{esc(monthly_url(month))}" aria-label="Edit {name}" data-swap="{MONTH_SWAP}">{name}</a>'
+        operating, economic = result_cells(row)
+        cells = [status_cell(row), source_cell(row)]
+        if estimated:
+            cells.append(fmt(original[month]["net_usd"], "net_usd"))
+        cells += [net_cell(row), expenses_cell(row), operating, fmt(row["labor_value_usd"], "labor_value_usd"), economic]
+        current = ' class="is-open"' if month == open_month else ''
+        body += (f'<tr id="month-{esc(month)}"{current}><th scope="row">{name}</th>'
+                 + ''.join(f'<td>{cell}</td>' for cell in cells) + '</tr>')
+        if month == open_month:
+            body += f'<tr class="month-editor"><td colspan="{len(heads)}"><div class="editor-body">{editor}</div></td></tr>'
+    for month in pending:
+        # In the reporting period but not in the saved statement yet: its inputs can be entered ahead of the fetch.
+        name = esc(month_label(month))
+        current = ' class="is-open"' if month == open_month else ''
+        body += (f'<tr id="month-{esc(month)}"{current}><th scope="row"><a href="{esc(monthly_url(month))}" '
+                 f'aria-label="Edit {name}" data-swap="{MONTH_SWAP}">{name}</a></th><td colspan="{len(heads) - 1}">'
+                 + status_label("absent", "revenue not fetched yet") + '</td></tr>')
+        if month == open_month:
+            body += f'<tr class="month-editor"><td colspan="{len(heads)}"><div class="editor-body">{editor}</div></td></tr>'
+    if not body:
+        return '<p class="hint">No months in the reporting period.</p>'
+    total = model.rollup(rows, lambda r: "Period")[0] if rows else {}
+
+    def amount(value, pnl=False):
+        # A period total needs every month; one unknown month leaves it incomplete.
+        return INCOMPLETE if value is None or pending else pnl_amount(value) if pnl else fmt(value, "period_usd")
+
+    period = ["", ""]
+    if estimated:
+        period.append(amount(model.complete_sum(row["net_usd"] for row in recorded)))
+    expenses = None if any(row["missing_expenses"] for row in rows) else total.get("known_expenses_usd")
+    period += [amount(total.get("net_usd")), amount(expenses), amount(total.get("operating_surplus_usd"), True),
+               amount(total.get("labor_value_usd")), amount(total.get("economic_profit_usd"), True)]
+    body += ('<tr class="period-total" id="month-period"><th scope="row">Period</th>'
+             + ''.join(f'<td>{cell}</td>' for cell in period) + '</tr>')
+    head = ''.join(f'<th scope="col">{esc(name)}</th>' for name in heads)
+    return ('<div class="period-table months-table">'
+            + scroll_table(f'<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>', heads, "Months") + '</div>')
+
+
+def month_form(root, month, entry, *, recurring=None, entered=None, error=""):
+    """The editor for one month: its costs, operator time and optional reporting work, then a currency conversion."""
+    recurring = recurring or {}
+    stored_time = finance.own_time(entry)
+    again = typed(entered, "p-month", finance.FIELD_LABELS) if (entered or {}).get("month") == month else {}
+    entry = dict(entry, **again)
+    # A blank field follows the recurring value, shown as its hint. The fee follows only when the month has neither form of it.
+    hints = {key: f"Recurring {Decimal(recurring[key]):,.2f}" for key in INFRASTRUCTURE
+             if recurring.get(key) and not entry[key]}
+    if not entry["management_usd"] and not entry["management_estimate_pct"]:
+        if recurring.get("management_usd"):
+            hints["management_usd"] = f"Recurring {Decimal(recurring['management_usd']):,.2f}"
+        elif recurring.get("management_estimate_pct"):
+            hints["management_estimate_pct"] = "Recurring " + number(recurring["management_estimate_pct"])
+            hints["management_usd"] = f"Recurring {number(recurring['management_estimate_pct'])}% fee"
+    hint = "Blank uses the recurring value. Enter 0 for none." if recurring else "Enter 0 to confirm no expense. Blank means unknown."
+    if recurring and finance.own_time(recurring):
+        # A month following the recurring time shows it in the fields; what was just typed is shown as typed.
+        shown = entry if stored_time or again else dict(entry, **{key: recurring[key] for key in finance.RECURRING_LABOR})
+        differs = stored_time or not finance.same_time(shown, recurring)
+        restore = ('<label class="check"><input type="checkbox" name="use_recurring_time" value="yes"> '
+                   'Use the recurring time again</label>' if stored_time else '')
+        if not stored_time:
+            # Echo the block first shown, so a save that leaves it alone is never stored as the month's own.
+            echo = (entered or {}).get("time_shown", "") if again else finance.time_echo(shown)
+            restore += f'<input type="hidden" name="time_shown" value="{esc(echo)}">'
+        time = ('<h3>Operator time</h3>'
+                f'<p class="recurring-line">Recurring: {esc(time_summary(recurring))}</p>'
+                f'<details class="input-disclosure"{" open" if differs else ""}><summary>Different time this month</summary>'
+                + time_fields(shown) + '<h4>Working schedule</h4>' + schedule_fields(shown) + restore + '</details>'
+                + '<details class="input-disclosure"><summary>One-off work and notes</summary>' + one_off_fields(entry)
+                + '</details>')
+    else:
+        time = operator_inputs(entry)
+    body = (f'<input type="hidden" name="month" value="{esc(month)}">'
+            f'<h3>Costs this month (USD)</h3><p class="hint">{hint}</p>'
+            '<div class="field-grid expense-inputs">'
+            + ''.join(field(COST_LABELS[key], key, entry[key], "decimal", placeholder=hints.get(key, ""), unit="USD")
+                      for key in COST_ORDER)
+            + '</div><details class="input-disclosure"><summary>Management fee estimate and invoice notes</summary>'
+            + grid(field(heading("management_estimate_pct"), "management_estimate_pct", entry["management_estimate_pct"],
+                         "decimal", placeholder=hints.get("management_estimate_pct", ""), unit="%"),
+                   *(edit_field(entry, k) for k in ("notes", "evidence"))) + '</details>'
+            + time)
+    # The footer follows the currency conversion, so Save is the last thing in the editor; it names the month form.
+    ident = f"month-form-{month}"
+    actions = (f'<div class="actions">{submit_for("p-month", ident, "Save month")}'
+               f'<a class="secondary-action" href="/monthly#month-{esc(month)}" data-swap="{MONTH_SWAP}">Close</a></div>')
+    fx = typed(entered, "p-fx", ("expense_field", "currency", "amount", "invoice_date", "usd_per_unit", "evidence"))
+    if (entered or {}).get("month") != month:
+        fx = {}
+    conversion = form("p-fx", record=month, swap=SAVE_SWAP, inner=f'<input type="hidden" name="month" value="{esc(month)}">' + grid(
+        select("Expense category", "expense_field", [(k, heading(k)) for k in finance.EXPENSE_FIELDS], fx.get("expense_field", "")),
+        select("Invoice currency", "currency", [(k, k) for k in sorted(finance.FIAT_CURRENCIES)], fx.get("currency", "")),
+        field("Category total in invoice currency", "amount", fx.get("amount", ""), kind="decimal", required=True),
+        field("Invoice date", "invoice_date", fx.get("invoice_date", ""), kind="date", required=True),
+        field("Historical USD per unit of invoice currency", "usd_per_unit", fx.get("usd_per_unit", ""), kind="decimal",
+              required=True),
+        field("Invoice and fixing references", "evidence", fx.get("evidence", ""), required=True))
+        + button("Convert and save category total"))
+    receipts = finance.conversion_receipts(entry)
+    if receipts:
+        conversion += table(["Expense category", "Native total", "Fixing date", "USD per unit", "USD total", "Evidence"], (
+            [esc(heading(k)), esc(r["amount"] + " " + r["currency"]), esc(r["invoice_date"]),
+             esc(r["usd_per_unit"]), esc(r["usd_total"]), esc(r["evidence"])] for k, r in receipts.items()))
+    return (f'<h3 class="editor-title">{esc(month_label(month))}</h3>'
+            + form("p-month", body, refill_values=False, record=month, swap=SAVE_SWAP, ident=ident)
+            + f'<details class="input-disclosure"{" open" if fx else ""}><summary>Enter a foreign-currency invoice</summary>'
+              '<p>Use the exchange rate for the invoice date. This replaces the category total for this month.</p>'
+            + conversion + '</details>' + actions)
+
+
+def collapsed(anchor, title, body, *, opened=False):
+    return f'<details id="{anchor}"{" open" if opened else ""}><summary>{esc(title)}</summary>{body}</details>'
+
+
+def workload_sections(recorded):
+    """Break-even workload and its sensitivity, from the recorded statement whichever revenue view is shown."""
+    hours = summary_table(recorded, ("month", "labor_hours", "hourly_rate_usd", "break_even_hours_month",
+                                     "break_even_hours_week", "break_even_annual_usd"))
+    sensitivity = [dict(item, month=row["month"]) for row in recorded for item in row["sensitivity"]]
+    return (collapsed("labor-scenarios", "Break-even workload and annual compensation · recorded", hours)
+            + collapsed("labor-sensitivity", "Workload and compensation sensitivity · recorded", summary_table(
+                sensitivity, ("month", "workload_basis", "labor_hours", "compensation_basis", "annual_salary_usd",
+                              "labor_value_usd", "economic_profit_usd"))))
+
+
+def expense_breakdown(rows):
+    heads = ["Month", "Mainnet", "Testnet", "Management fee used", "RPC and software", "Other expenses", "Known expenses",
+             "Operator time value"]
+    def cell(row, key, label):
+        # An amount taken from the recurring values says so.
+        return fmt(row[key], key) + (table_note("Recurring") if label in row["recurring_inputs"] else "")
+
+    return table(heads, (
+        [esc(r["month"]), cell(r, "mainnet_usd", "Mainnet"), cell(r, "testnet_usd", "Testnet"), management_cell(r),
+         cell(r, "rpc_software_usd", "RPC and software"), cell(r, "other_usd", "Other expenses"),
+         fmt(r["known_expenses_usd"], "known_expenses_usd"), cell(r, "labor_value_usd", "Operator time")] for r in rows))
+
+
+def earned_revenue(recorded):
+    return summary_table(recorded, ("month", "inflation", "jito", "leader", "gross", "vote_cost", "vat", "net", "net_usd",
+                                    "available_net_usd"))
+
+
+def kamino_return(root, profile, history, recorded):
+    from .practical_capital import performance
+    from .practical_capital_dashboard import monthly_table
+    capital = performance(root, profile, history, baseline=recorded, include_attribution=False)
+    if not capital["positions"]:
+        return ""
+    return (monthly_table(capital["months"]) + '<div class="page-destinations">'
+            + page_destination("/stake?view=capital", "Open Kamino") + '</div>')
+
+
+def page(root, profile, query, rows, recorded, history, *, mode, view_note, entered=None, error="", unavailable=False):
+    available = months(profile["start_month"], profile["end_month"])
+    month = query.get("month", "")
+    if month and month not in available:
+        raise InputError("Choose a month in the reporting period.")
+    recurring = finance.read_recurring(root)
+    editor = ""
+    if month:
+        entry = finance.read_months(root).get(month, finance.default_month(month))
+        editor = month_form(root, month, entry, recurring=recurring, entered=entered, error=error)
+    body = '<div id="monthly-options">' + view_line(mode, unavailable=unavailable) + view_note + '</div>'
+    saved = query.get("saved", "")
+    if saved in available:
+        body += f'<p class="toast" role="status">{esc(month_label(saved))} saved.</p>'
+    # The same whether or not a month is open, so nothing above the Months table moves when one opens or closes.
+    recurring_html = recurring_panel(root, rows, query, recurring, entered=entered, error=error)
+    body += recurring_html
+    covered = {row["month"] for row in rows}
+    body += panel("Months", months_table(rows, recorded, open_month=month, editor=editor,
+                                         pending=[name for name in available if name not in covered]), anchor="months")
+    sections = collapsed("expenses", "Expense breakdown · USD", expense_breakdown(rows))
+    sections += workload_sections(recorded)
+    sections += collapsed("earned-revenue", "Earned revenue", earned_revenue(recorded), opened=query.get("view") == "revenue")
+    if mode == "A" and profile.get("capital_performance") and recorded:
+        kamino = kamino_return(root, profile, history, recorded)
+        if kamino:
+            sections += collapsed("kamino", "Validator return with Kamino", kamino)
+    importing = (entered or {}).get("action") == "p-inputs"
+    upload = form("p-inputs", '<label>Monthly CSV<input type="file" name="csv" accept=".csv" required></label>'
+                  + button("Import monthly inputs"), True)
+    sections += collapsed("import", "Import or export monthly inputs",
+                          '<p>Import updates the matching months.</p><a href="/download?kind=inputs">Export monthly inputs CSV</a>'
+                          + upload, opened=importing or query.get("import") == "1")
+    body += '<div class="ledger-sections">' + sections + '</div>'
+    # An open form asks before a link on the page discards what was typed. A month can arrive in place, so the
+    # guard is always here, and ahead of the swap script so it is asked first.
+    body += MONTH_PICKER_SCRIPT + PAGE_SWAP_SCRIPT
+    # A message that belongs to no form on the page, such as a save refused during a fetch, still shows once.
+    return (alert(error) if error and 'role="alert"' not in body else "") + body
