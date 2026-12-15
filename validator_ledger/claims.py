@@ -141,5 +141,3 @@ def verify_settlement(claim, history, tx):
     instant = onchain.utc(times.pop()) if len(times) == 1 else None
     return Settlement(signature, slot, instant, amount, distribution,
                       claim.status_account, claim.beneficiary, locator)
-
-

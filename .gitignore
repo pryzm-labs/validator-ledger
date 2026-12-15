@@ -132,6 +132,11 @@
 !/tests/test_validators.py
 !/tests/test_visual_system.py
 
+# Checks on GitHub
+!/.github/
+!/.github/workflows/
+!/.github/workflows/checks.yml
+
 # Privacy check and its commit hook
 !/scripts/
 !/scripts/check_privacy.py

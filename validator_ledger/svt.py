@@ -67,5 +67,3 @@ def required_key():
     if not key:
         raise ValueError("SVT authentication is not configured")
     return key
-
-

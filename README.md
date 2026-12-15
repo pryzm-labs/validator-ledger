@@ -131,7 +131,7 @@ python3 -B scripts/check_privacy.py          # before staging any change
 git config --local core.hooksPath hooks      # once per clone: run the privacy check on every commit
 ```
 
-The app uses the Python standard library plus `python-dotenv`. Tests never touch the network. [AGENTS.md](AGENTS.md) has the project rules for contributors and coding agents.
+The app uses the Python standard library plus `python-dotenv`. Tests never touch the network. GitHub runs the test suite (Linux with Python 3.9 and 3.13, macOS with Python 3.13) and the privacy check on every push to `main` and every pull request. [AGENTS.md](AGENTS.md) has the project rules for contributors and coding agents.
 
 `.gitignore` blocks every file by default. A new file needs its own `!/path` line, which should be reviewed before staging.
 

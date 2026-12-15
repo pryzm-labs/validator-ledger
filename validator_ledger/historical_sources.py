@@ -24,5 +24,3 @@ class HistoricalEvidence(FrozenEvidence):
         current = self.used[key]
         onchain.require(record.get("sha256", current["sha256"]) == current["sha256"], "Conflicting metadata")
         current.update(record)
-
-

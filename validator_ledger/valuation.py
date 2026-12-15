@@ -130,5 +130,3 @@ def import_rates(store, bundle, pin):
                                                 "observed_days": len(v)} for k, v in tables.items()}
     return Rates(tables.get("sol_usd", {}), tables.get("usd_per_eur", {}), sources,
                  {k[8:].upper(): v for k, v in tables.items() if k.startswith("usd_per_") and k != "usd_per_eur"})
-
-
