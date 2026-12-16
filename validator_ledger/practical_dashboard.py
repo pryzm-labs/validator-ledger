@@ -276,8 +276,9 @@ def appearance_form(chosen):
     choices = "".join(
         f'<label class="check"><input type="radio" name="theme" value="{value}"{" checked" if value == chosen else ""}>'
         f'{label}{f" <small>{esc(hint)}</small>" if hint else ""}</label>' for value, label, hint in labels)
+    # A refused value matches no choice, so the saved one stays checked rather than the typed one.
     return form("appearance", '<fieldset><legend>Theme</legend><div class="stake-choices">' + choices + '</div></fieldset>'
-                + button("Save appearance"))
+                + button("Save appearance"), refill_values=False)
 
 
 def validator_info_panel(root, p):

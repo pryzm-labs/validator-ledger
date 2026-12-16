@@ -1,5 +1,4 @@
 """Validators list, switcher and guided setup through the local dashboard."""
-import errno
 import json
 import os
 from threading import Event
@@ -54,6 +53,22 @@ def test_damaged_list_file_reads_as_empty_and_the_app_starts(tmp_path, body):
     assert read_list(home) == []
     with local_server(home, require_login=False) as web:
         assert web.request("GET", "/setup")[0] == 200
+
+
+def test_one_damaged_row_keeps_the_others_and_survives_the_next_save(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir(mode=0o700)
+    good = dict(id="a" * 32, directory=str(tmp_path / "one"))
+    damaged = {"id": 7, "directory": str(tmp_path / "odd")}
+    (home / LIST_FILE).write_text(json.dumps(dict(version=1, validators=[good, damaged, "loose"])))
+    assert read_list(home) == [good]
+    added = remember(home, tmp_path / "two")
+    assert [e["id"] for e in read_list(home)] == [good["id"], added]
+    saved = json.loads((home / LIST_FILE).read_text())["validators"]
+    assert damaged in saved and "loose" in saved          # an unreadable row is kept for the operator to see
+    forget(home, added)
+    assert read_list(home) == [good]
+    assert damaged in json.loads((home / LIST_FILE).read_text())["validators"]
 
 
 def test_names_fall_back_to_the_shortened_vote():
@@ -119,7 +134,10 @@ def test_switch_redirects(tmp_path):
         fields.update(id=second_id, return_to="monthly", revision=read_profile(first)["revision"])
         assert app.apply(fields, {}) == "/monthly"
         fields.update(id="0" * 32, revision=read_profile(second)["revision"])
-        assert app.apply(fields, {}) == "/validators?done=unusable" and app.root == second
+        # An entry no longer in the list has no row, so the notice must not point at a reason below.
+        assert app.apply(fields, {}) == "/validators?done=unlisted" and app.root == second
+        page = web.get("/validators?done=unlisted").decode()
+        assert "no longer in the list" in page and "reason is shown below" not in page
 
 
 def test_unusable_folders_are_listed_with_a_reason_and_can_be_removed(tmp_path):
@@ -237,6 +255,19 @@ def test_rejected_add_returns_to_the_form_with_entered_values(tmp_path):
         assert not (tmp_path / "home" / "validators").exists()
 
 
+def test_a_rejected_add_leaves_no_folder_it_created_behind(tmp_path):
+    with local_server(tmp_path / "home", require_login=False) as web:
+        made = tmp_path / "new" / "data"
+        kept = tmp_path / "kept"
+        kept.mkdir(mode=0o700)
+        for folder in (made, kept):
+            web.post("/setup", "practical-create", dict(name="N" * 121, vote=KURASH, directory=str(folder),
+                     start_month=MONTH, end_month=MONTH), expected=400)
+        assert not (tmp_path / "new").exists()          # created by the refused request, so removed
+        assert kept.is_dir()                            # there before, so left alone
+        assert read_list(tmp_path / "home") == []
+
+
 def test_add_page_offers_nothing_during_a_fetch(tmp_path):
     with local_server(tmp_path / "home", require_login=False) as web:
         root = add(web, KURASH, "Northwind", str(tmp_path / "north"))
@@ -286,16 +317,48 @@ def test_workspaces_without_the_flag_show_no_setup_panel(tmp_path):
         assert b"Add your wallets to see what your own stake earns" not in web.get("/overview")
 
 
-def test_startup_messages_name_the_folder_and_the_fix(tmp_path):
-    from validator_ledger.dashboard import startup_problem
+def start(tmp_path, monkeypatch, capsys, home, *extra):
+    """Run the dashboard command as an operator would; return what it printed when it stopped."""
+    from validator_ledger import dashboard, dashboard_http, keys
+
+    def never(*args):
+        raise AssertionError("the dashboard started")
+    monkeypatch.setattr(keys, "startup_refusal", lambda: None)       # this test is about the folder and the port
+    monkeypatch.setattr(dashboard_http.Server, "serve_forever", never)
+    monkeypatch.setattr("sys.argv", ["validator-ledger-dashboard", "--home", str(home), "--no-login", *extra])
+    with pytest.raises(SystemExit) as stopped:
+        dashboard.main()
+    assert stopped.value.code == 1
+    out = capsys.readouterr()
+    return (out.out + out.err).strip()
+
+
+def test_startup_messages_name_the_folder_and_the_fix(tmp_path, monkeypatch, capsys):
+    import socket
+    from validator_ledger.dashboard import locked_directory
+    shared = tmp_path / "shared"
+    shared.mkdir(mode=0o755)
+    shared.chmod(0o755)
+    assert start(tmp_path, monkeypatch, capsys, shared) == (
+        f'The dashboard folder must be private to you. Run: chmod 700 "{shared}"')
+    checkout = tmp_path / "checkout"
+    (checkout / ".git").mkdir(parents=True)
+    assert start(tmp_path, monkeypatch, capsys, checkout / "home") == (
+        f"The dashboard folder is inside a Git checkout: {checkout / 'home'}. Choose a folder outside it with --home.")
     home = tmp_path / "home"
-    text = startup_problem(ValueError("Choose a dedicated owner-only private root (mode 0700)"), home, 8765)
-    assert f'chmod 700 "{home}"' in text
-    assert str(home) in startup_problem(ValueError("Choose a private root outside Git"), home, 8765)
-    assert "--home" in startup_problem(InputError("This workspace is open in another dashboard process."), home, 8765)
-    busy = startup_problem(OSError(errno.EADDRINUSE, "in use"), home, 8765)
-    assert "8765" in busy and "--port" in busy
-    assert "Could not open" in startup_problem(OSError(errno.EIO, "other"), home, 8765)
+    home.mkdir(mode=0o700)
+    with locked_directory(home):
+        assert start(tmp_path, monkeypatch, capsys, home) == (
+            f"Another dashboard is already using this folder: {home}. Close it, or choose another folder with --home.")
+    with socket.socket() as taken:
+        taken.bind(("127.0.0.1", 0))
+        taken.listen()
+        port = taken.getsockname()[1]
+        assert start(tmp_path, monkeypatch, capsys, home, "--port", str(port)) == (
+            f"Port {port} is already in use. Choose another with --port.")
+    (tmp_path / "a-file").write_text("")
+    assert start(tmp_path, monkeypatch, capsys, tmp_path / "a-file" / "home") == (
+        "Could not open the local workspace. Check the directory permissions and loopback port.")
 
 
 @pytest.mark.parametrize("body", ["[]", "null", '"x"', "3"])

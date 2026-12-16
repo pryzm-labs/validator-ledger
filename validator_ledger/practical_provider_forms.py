@@ -143,7 +143,7 @@ def coverage_label(word):
 def directed_panel(profile, history, reports, registry, scans, estimated, latest):
     from .allocation import months
     from .practical_dashboard import panel, table
-    from .practical_directed_history import PROVIDERS, monthly_coverage, wallet_scope
+    from .practical_directed_history import PROVIDERS, monthly_coverage
 
     if not registry:
         return ""

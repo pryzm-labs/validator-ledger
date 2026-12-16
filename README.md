@@ -108,7 +108,7 @@ Four labels mark a figure that isn't simply recorded:
 | **Missing** | Not available yet. You can usually supply it. |
 | **Not counted** | Left out of the total, with the reason shown |
 
-On screen, SOL amounts show two decimals; hover for the exact value. `<0.01` marks a small non-zero amount. CSV files and the printable statement keep full precision.
+On screen, SOL amounts show two decimals; hover for the exact value. `<0.01` marks a small non-zero amount. CSV files and the printable statement keep full precision, down to one lamport; a Kamino figure worked out from USD that is smaller than that shows as `<0.000000001`.
 
 ### Where your data lives
 

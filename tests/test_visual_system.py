@@ -31,13 +31,14 @@ def tokens(text):
     return dict(re.findall(r"(--[\w-]+)\s*:\s*([^;]+);", token_block(text)))
 
 
-def palette(mode):
+def palette(mode, text=None):
     """Each colour token's value in one mode. A colour token written as one bare colour fails."""
     out = {}
-    for name, value in tokens(css()).items():
+    for name, value in tokens(css() if text is None else text).items():
         value = value.strip()
         assert not COLOUR.match(value), name + " has one value; give it a light and a dark one"
         pair = re.fullmatch(r"light-dark\(\s*([^,]+?)\s*,\s*([^)]+?)\s*\)", value)
+        assert pair or not value.startswith("light-dark"), name + " has a light-dark() value that does not parse"
         if pair:
             out[name] = pair.group(1 if mode == "light" else 2)
     return out
@@ -67,6 +68,13 @@ def test_colours_are_defined_once():
     body = rules(css())
     assert COLOUR.findall(body) == []
     assert NAMED.findall(body) == []
+
+
+def test_a_malformed_light_dark_token_fails_loudly():
+    for value in ("light-dark(#fff)", "light-dark(#fff, #000", "light-dark (#fff, #000)"):
+        with pytest.raises(AssertionError, match="--broken"):
+            palette("light", ":root { --fine: light-dark(#fff, #000); --broken: %s; }" % value)
+    assert palette("dark", ":root { --fine: light-dark(#fff, #000); --size-1: 1rem; }") == {"--fine": "#000"}
 
 
 def test_at_most_forty_colour_tokens():
@@ -233,6 +241,17 @@ def test_sol_shows_two_decimals_and_never_hides_dust():
     assert sol_amount(D(270)) == "270.00" and sol_amount(D("46244.38")) == "46,244.38"
 
 
+def test_an_amount_below_one_lamport_never_hovers_as_zero():
+    # Kamino figures come from USD, so they can carry a fraction of a lamport: 0.0000000004 SOL is 0.4 lamports.
+    from decimal import Decimal as D
+    from validator_ledger.dashboard_html import sol_amount
+    assert sol_amount(D("0.0000000004"), signed=True) == '<span class="amount" title="+&lt;0.000000001">+&lt;0.01</span>'
+    assert sol_amount(D("-0.0000000004")) == '<span class="amount" title="-&lt;0.000000001">-&lt;0.01</span>'
+    assert sol_amount(D("0.0000000004")) == '<span class="amount" title="&lt;0.000000001">&lt;0.01</span>'
+    # One lamport and more keep their exact digits.
+    assert sol_amount(D("0.000000001"), signed=True) == '<span class="amount" title="+0.000000001">+&lt;0.01</span>'
+
+
 def test_fmt_rounds_on_screen_and_stays_exact_for_print():
     from validator_ledger.practical_dashboard import fmt
     assert fmt(515823456789, "net") == '<span class="amount" title="515.823456789">515.82</span>'
@@ -250,6 +269,16 @@ def test_signed_sol_rounds_on_screen_and_stays_exact_for_print():
     assert signed_sol(D(0)) == "0.00"
     assert signed_sol(D("-2.123456789"), exact=True) == '<span class="pnl-loss">-2.123456789</span>'
     assert signed_sol(D(0), exact=True) == "0"
+
+
+def test_the_printed_amount_below_one_lamport_never_reads_as_zero():
+    # 0.0000000004 SOL is 0.4 lamports: real, but too small for nine decimals. Print agrees with the screen's hover.
+    from decimal import Decimal as D
+    from validator_ledger.practical_capital_dashboard import signed_sol
+    assert signed_sol(D("0.0000000004"), exact=True) == '<span class="pnl-gain">+&lt;0.000000001</span>'
+    assert signed_sol(D("-0.0000000004"), exact=True) == '<span class="pnl-loss">-&lt;0.000000001</span>'
+    assert signed_sol(D("1234.5"), exact=True) == '<span class="pnl-gain">+1,234.5</span>'
+    assert signed_sol(None, exact=True) == '<span class="muted" aria-label="Unavailable">—</span>'
 
 
 def test_the_printable_statement_keeps_full_precision(tmp_path):
@@ -500,3 +529,40 @@ def test_remaining_minor_fixes(tmp_path):
     finally:
         form_waiting.reset(token)
     assert submit_for("p-month", "f", "Save") == '<button type="submit" form="f">Save</button>'
+
+
+def media_block(query):
+    """The rules inside one @media block, found by matching its braces."""
+    text = css()
+    start = text.index("{", text.index("@media " + query)) + 1
+    depth, at = 1, start
+    while depth:
+        depth += {"{": 1, "}": -1}.get(text[at], 0)
+        at += 1
+    return text[start:at - 1]
+
+
+def rule(text, selector):
+    """The declarations of the rule whose selector list is exactly this one."""
+    for found_selector, body in re.findall(r"([^{}]+)\{([^{}]*)\}", text):
+        if " ".join(found_selector.split()) == selector:
+            return body
+    raise AssertionError(selector + " has no rule")
+
+
+def test_a_toast_never_blocks_a_click():
+    # The toast floats over the page for about four seconds; clicks pass through it to what lies beneath.
+    toast = rule(rules(css()), ".toast")
+    assert re.search(r"pointer-events:\s*none", toast) and "toast-out .4s ease-in 4s forwards" in toast
+
+
+def test_validator_switcher_links_reach_a_tap_size_on_a_phone():
+    assert re.search(r"min-height:\s*44px", rule(media_block("(max-width:560px)"), ".switcher-links a"))
+
+
+def test_only_buttons_in_a_row_lose_the_gap_above_them():
+    style = rules(css())
+    # Buttons that stand alone keep their gap; buttons side by side in a row or toolbar line up with no gap above.
+    assert re.search(r"margin-top:\s*12px", rule(style, "button,.button"))
+    in_row = rule(style, ".actions button,.actions .button,.report-toolbar button")
+    assert re.search(r"margin-top:\s*0\b", in_row)

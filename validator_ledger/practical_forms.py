@@ -27,7 +27,7 @@ STORES = {
     "p-capital-position": "kamino-positions", "p-capital-include": "kamino-positions",
 }
 
-HISTORICAL = {"p-thresholds", "p-map", "p-payer", "p-stake"}
+HISTORICAL = {"p-thresholds", "p-map", "p-unmap", "p-payer", "p-stake"}
 CAPITAL = {"p-capital-settings", "p-capital-position", "p-capital-cost", "p-capital-override", "p-capital-include"}
 
 # Saves that touch nothing a running fetch reads or writes, and that start no fetch and rebuild no statement.

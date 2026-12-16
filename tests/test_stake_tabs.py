@@ -75,6 +75,8 @@ def test_compare_redirects_to_the_scenarios_tab_and_keeps_its_query(stake):
     web, _ = stake
     assert redirect(web, "/compare") == "/stake?view=scenarios"
     assert redirect(web, "/compare?retrieval=abc") == "/stake?view=scenarios&retrieval=abc"
+    assert redirect(web, "/compare?view=wallets&retrieval=abc") == "/stake?view=scenarios&retrieval=abc"
+    assert redirect(web, "/compare?view=epochs") == "/stake?view=scenarios"
     assert b"Revenue scenarios" in web.get("/stake?view=scenarios")
 
 
@@ -184,11 +186,12 @@ def test_the_period_sentence_gives_a_minimum_when_a_month_is_blank_or_partial():
     blank = [month("2025-02", 70), month("2025-03", None, stake_gap_sources=["JPool"])]
     text = plain(tabs.period_sentence(PROFILE, recorded, blank))
     # Only February is comparable: 100 - 70 = 30 of 100 SOL.
-    assert "accounts for at least 30.00 SOL of 100.00 SOL net protocol revenue in 1 of 2 months." in text
+    assert "accounts for at least 30.00 SOL of 100.00 SOL net protocol revenue, complete in 1 of 2 months." in text
     assert "%" not in text and "JPool" in text
     partial = [month("2025-02", 70), month("2025-03", 65.2, partial_stake_adjustment=True, stake_gap_sources=["Definity"])]
     text = plain(tabs.period_sentence(PROFILE, recorded, partial))
-    assert "accounts for at least 44.80 SOL of 180.00 SOL net protocol revenue in 2 of 2 months." in text
+    # March is summed but only partly covered, so only February counts as complete.
+    assert "accounts for at least 44.80 SOL of 180.00 SOL net protocol revenue, complete in 1 of 2 months." in text
     assert "%" not in text and "Definity" in text
 
 
@@ -291,6 +294,20 @@ def test_the_bookmark_script_maps_old_stake_fragments():
                     '"#wallets": "wallets"', '"#stake-earnings": "scenarios"'):
         assert mapping in script, mapping
     assert 'searchParams.get("view") === view' in script and "keepHash" in script
+    # The script loads only on Stake and Reports, so it maps no other page.
+    assert '"/monthly"' not in script
+
+
+def test_an_old_bookmark_whose_tab_the_server_opened_loads_once(stake):
+    from validator_ledger.dashboard_html import DASHBOARD_SCRIPTS
+    web, _ = stake
+    # /stake?epoch=N#provider-coverage already opens By epoch, marked as the current tab.
+    page = web.get("/stake?epoch=801").decode()
+    nav = re.search(r'<nav class="view-nav"[^>]*>(.*?)</nav>', page, re.S).group(1)
+    assert re.search(r'<a href="/stake\?view=epochs" aria-current="page"', nav)
+    # The script reads that mark and leaves the page alone instead of loading it again.
+    script = DASHBOARD_SCRIPTS["/tab-bookmarks.js"][0].decode()
+    assert '.view-nav a[aria-current="page"]' in script
 
 
 def test_every_stake_tab_loads_the_bookmark_script(stake):
@@ -310,8 +327,22 @@ def test_every_tab_renders_in_each_workspace_state(stake, tmp_path):
     failed = read_profile(root)
     failed.pop("revenue_digest", None)
     write_profile(root, dict(failed, job=dict(failed["job"], state="Failed", kind="revenue", message="Synthetic failure")))
-    for address in addresses:
-        web.get(address)
+    # Each tab names the failure once, with a way to retry, and keeps the tab bar and its own records.
+    alert = '<p class="notice" role="alert">Synthetic failure <a href="/settings">Retry from Settings</a></p>'
+    shows = {"summary": "to see what your stake earns.", "epochs": "to see each epoch.", "wallets": "Synthetic wallet A",
+             "scenarios": None, "capital": 'id="kamino-positions"'}
+    for key, (address, label) in tabs.TABS.items():
+        page = web.get(address).decode()
+        body = page[page.index('<div class="page">'):]
+        assert body.count('role="alert"') == 1 and alert in body and "data-retrieval=" not in body, address
+        assert re.search(r'<a href="%s" aria-current="page"[^>]*>%s</a>' % (re.escape(address), label), body), address
+        if shows[key]:
+            assert shows[key] in body, address
+        # With no revenue statement, no tab offers revenue figures it cannot have.
+        assert "Revenue scenarios" not in body and "Net protocol" not in body, address
+    # Scenarios compares revenue only, so it holds nothing but the failure.
+    scenarios = web.get("/stake?view=scenarios").decode()
+    assert "<form" not in scenarios[scenarios.index('<div class="page">'):].split("</main>")[0]
 
 
 def test_every_tab_renders_without_a_wallet(tmp_path):
@@ -334,3 +365,41 @@ def test_by_epoch_links_estimate_status_to_the_wallets_tab(stake):
     assert 'href="#directed-history"' not in page
     for target in re.findall(r'href="#([\w-]+)"', page):
         assert f'id="{target}"' in page, target
+
+
+def test_the_period_sentence_says_when_no_month_is_fully_covered():
+    recorded = [month("2025-02", 100)]
+    partial = [month("2025-02", 70, partial_stake_adjustment=True, stake_gap_sources=["Definity"])]
+    text = plain(tabs.period_sentence(PROFILE, recorded, partial))
+    assert "at least 30.00 SOL of 100.00 SOL net protocol revenue, with no month fully covered." in text
+    assert "complete in 0" not in text
+
+
+def test_the_period_sentence_gives_no_share_of_a_loss():
+    # Recorded -5 and -3 SOL: -8 in all. The selection's months are -6 and -4, so it accounts for 1 + 1 = 2 SOL.
+    recorded = [month("2025-02", -5), month("2025-03", -3)]
+    adjusted = [month("2025-02", -6), month("2025-03", -4)]
+    text = plain(tabs.period_sentence(PROFILE, recorded, adjusted))
+    assert text == "Over February–March 2025, the stake you selected accounts for 2.00 SOL of -8.00 SOL net protocol revenue."
+    zero = plain(tabs.period_sentence(PROFILE, [month("2025-02", 0)], [month("2025-02", -1)]))
+    assert "%" not in zero
+
+
+def test_the_period_sentence_names_a_month_without_recorded_revenue():
+    recorded = [month("2025-02", 100), month("2025-03", None)]
+    adjusted = [month("2025-02", 70), month("2025-03", 60)]
+    text = plain(tabs.period_sentence(PROFILE, recorded, adjusted))
+    assert "at least 30.00 SOL of 100.00 SOL net protocol revenue, complete in 1 of 2 months." in text
+    assert "Missing recorded net protocol revenue for March 2025." in text
+
+
+def test_scenarios_links_to_the_monthly_effect_only_when_summary_has_it(stake, monkeypatch):
+    from validator_ledger import practical_statement as model
+    web, _ = stake
+    # A history with no epochs has no stake attribution, so Summary has no monthly effect panel to land on.
+    original = model.revenue
+    monkeypatch.setattr(model, "revenue", lambda *args, **kwargs: dict(original(*args, **kwargs), epochs=[]))
+    summary = web.get("/stake").decode()
+    assert "Fetch historical revenue" in summary and 'id="monthly-effect"' not in summary
+    page = web.get("/stake?view=scenarios").decode()
+    assert 'id="revenue-scenarios"' in page and "#monthly-effect" not in page

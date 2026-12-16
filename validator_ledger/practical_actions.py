@@ -104,13 +104,15 @@ def submit(app, p, fields, files):
             return f"/{HISTORICAL_REVIEW}&retrieval=" + p["job"]["id"]
         stream, payer = fields.get("stream"), fields.get("payer")
         if stream not in {"vote_cost", "vat"} or payer not in {"operator", "third party", "unknown"}:
-            raise InputError("Choose a supported charge and payer.", field="stream")
+            raise InputError("Choose a supported charge and payer.",
+                             field="stream" if stream not in {"vote_cost", "vat"} else "payer")
         p.setdefault("cost_responsibility", {}).setdefault(epoch, {})[stream] = payer
         p.setdefault("cost_evidence", {}).setdefault(epoch, {})[stream] = _named("evidence", text_field, fields, "evidence", 1000)
         model.publish(root, p)
         write_profile(root, p)
         return f"/{HISTORICAL_REVIEW}&done=saved"
     if action == "p-period":
+        _named("start_month", reporting, dict(p, start_month=fields.get("start_month"), end_month=fields.get("start_month")))
         opts = _named("end_month", reporting, dict(p, start_month=fields.get("start_month"), end_month=fields.get("end_month")))
         _named("end_month", check_completed_month, opts["end_month"])
         changed = any(opts[key] != p[key] for key in ("start_month", "end_month"))
@@ -224,4 +226,6 @@ def submit(app, p, fields, files):
     else:
         raise InputError("Choose a practical workspace action.")
     write_profile(root, p)
-    return "/" + dest + ("&" if "?" in dest else "?") + "done=saved"
+    # The stake summary is long; these saves return to their own form.
+    anchor = "#providers" if action in {"p-provider-selection", "p-vault-estimate"} else ""
+    return "/" + dest + ("&" if "?" in dest else "?") + "done=saved" + anchor

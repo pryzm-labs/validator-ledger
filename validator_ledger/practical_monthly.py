@@ -192,7 +192,8 @@ def status_cell(row):
         return esc(text)
     # The words above are data that code compares; the label is only how the page shows them.
     if text == "Not started":
-        return status_label("absent", "not started")
+        # Notes or one-off hours alone leave the words unchanged, but the month has been begun.
+        return status_label("partial", "in progress") if row.get("own_entry") else status_label("absent", "not started")
     # Some inputs are in: a short label that never widens the table, with the full list in its note.
     return status_label("partial", f"{len(items)} missing") + table_note("\n".join(items))
 
@@ -223,33 +224,33 @@ MONTH_SWAP = "#months,#monthly-options"
 SAVE_SWAP = ".page"
 
 
-def months_table(rows, recorded, *, open_month="", editor="", pending=()):
+def months_table(rows, recorded, *, open_month="", editor="", pending=(), in_period=None):
     estimated = rows is not recorded
+    if in_period is not None:
+        # During a fetch the saved statement can still hold months the new period dropped.
+        rows, recorded = ([row for row in group if row["month"] in in_period] for group in (rows, recorded))
     heads = ["Month", "Status", "Source", *(("Recorded net", "Estimated net") if estimated else ("Net protocol",)),
              "Expenses", heading("operating_surplus_usd"), "Operator time", heading("economic_profit_usd")]
     original = {row["month"]: row for row in recorded}
     body = ""
-    for row in rows:
-        month = row["month"]
+    # Fetched months and months still to fetch, in date order.
+    for month, row in sorted([(row["month"], row) for row in rows] + [(month, None) for month in pending],
+                             key=lambda item: item[0]):
         name = esc(month_label(month))
         name = f'<a href="{esc(monthly_url(month))}" aria-label="Edit {name}" data-swap="{MONTH_SWAP}">{name}</a>'
-        operating, economic = result_cells(row)
-        cells = [status_cell(row), source_cell(row)]
-        if estimated:
-            cells.append(fmt(original[month]["net_usd"], "net_usd"))
-        cells += [net_cell(row), expenses_cell(row), operating, fmt(row["labor_value_usd"], "labor_value_usd"), economic]
         current = ' class="is-open"' if month == open_month else ''
-        body += (f'<tr id="month-{esc(month)}"{current}><th scope="row">{name}</th>'
-                 + ''.join(f'<td>{cell}</td>' for cell in cells) + '</tr>')
-        if month == open_month:
-            body += f'<tr class="month-editor"><td colspan="{len(heads)}"><div class="editor-body">{editor}</div></td></tr>'
-    for month in pending:
-        # In the reporting period but not in the saved statement yet: its inputs can be entered ahead of the fetch.
-        name = esc(month_label(month))
-        current = ' class="is-open"' if month == open_month else ''
-        body += (f'<tr id="month-{esc(month)}"{current}><th scope="row"><a href="{esc(monthly_url(month))}" '
-                 f'aria-label="Edit {name}" data-swap="{MONTH_SWAP}">{name}</a></th><td colspan="{len(heads) - 1}">'
-                 + status_label("absent", "revenue not fetched yet") + '</td></tr>')
+        if row is None:
+            # In the reporting period but not in the saved statement yet: its inputs can be entered ahead of the fetch.
+            cells = f'<td colspan="{len(heads) - 1}">' + status_label("absent", "revenue not fetched yet") + '</td>'
+        else:
+            operating, economic = result_cells(row)
+            values = [status_cell(row), source_cell(row)]
+            if estimated:
+                values.append(fmt(original[month]["net_usd"], "net_usd"))
+            values += [net_cell(row), expenses_cell(row), operating, fmt(row["labor_value_usd"], "labor_value_usd"),
+                       economic]
+            cells = ''.join(f'<td>{cell}</td>' for cell in values)
+        body += f'<tr id="month-{esc(month)}"{current}><th scope="row">{name}</th>' + cells + '</tr>'
         if month == open_month:
             body += f'<tr class="month-editor"><td colspan="{len(heads)}"><div class="editor-body">{editor}</div></td></tr>'
     if not body:
@@ -273,7 +274,7 @@ def months_table(rows, recorded, *, open_month="", editor="", pending=()):
             + scroll_table(f'<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>', heads, "Months") + '</div>')
 
 
-def month_form(root, month, entry, *, recurring=None, entered=None, error=""):
+def month_form(month, entry, *, recurring=None, entered=None, error=""):
     """The editor for one month: its costs, operator time and optional reporting work, then a currency conversion."""
     recurring = recurring or {}
     stored_time = finance.own_time(entry)
@@ -293,7 +294,8 @@ def month_form(root, month, entry, *, recurring=None, entered=None, error=""):
         # A month following the recurring time shows it in the fields; what was just typed is shown as typed.
         shown = entry if stored_time or again else dict(entry, **{key: recurring[key] for key in finance.RECURRING_LABOR})
         differs = stored_time or not finance.same_time(shown, recurring)
-        restore = ('<label class="check"><input type="checkbox" name="use_recurring_time" value="yes"> '
+        ticked = " checked" if again and (entered or {}).get("use_recurring_time") == "yes" else ""
+        restore = (f'<label class="check"><input type="checkbox" name="use_recurring_time" value="yes"{ticked}> '
                    'Use the recurring time again</label>' if stored_time else '')
         if not stored_time:
             # Echo the block first shown, so a save that leaves it alone is never stored as the month's own.
@@ -397,7 +399,7 @@ def page(root, profile, query, rows, recorded, history, *, mode, view_note, ente
     editor = ""
     if month:
         entry = finance.read_months(root).get(month, finance.default_month(month))
-        editor = month_form(root, month, entry, recurring=recurring, entered=entered, error=error)
+        editor = month_form(month, entry, recurring=recurring, entered=entered, error=error)
     body = '<div id="monthly-options">' + view_line(mode, unavailable=unavailable) + view_note + '</div>'
     saved = query.get("saved", "")
     if saved in available:
@@ -406,7 +408,7 @@ def page(root, profile, query, rows, recorded, history, *, mode, view_note, ente
     recurring_html = recurring_panel(root, rows, query, recurring, entered=entered, error=error)
     body += recurring_html
     covered = {row["month"] for row in rows}
-    body += panel("Months", months_table(rows, recorded, open_month=month, editor=editor,
+    body += panel("Months", months_table(rows, recorded, open_month=month, editor=editor, in_period=available,
                                          pending=[name for name in available if name not in covered]), anchor="months")
     sections = collapsed("expenses", "Expense breakdown · USD", expense_breakdown(rows))
     sections += workload_sections(recorded)
@@ -420,6 +422,8 @@ def page(root, profile, query, rows, recorded, history, *, mode, view_note, ente
                   + button("Import monthly inputs"), True)
     sections += collapsed("import", "Import or export monthly inputs",
                           '<p>Import updates the matching months.</p><a href="/download?kind=inputs">Export monthly inputs CSV</a>'
+                          '<p class="hint">The export holds only what each month has entered itself; '
+                          'recurring values are not included.</p>'
                           + upload, opened=importing or query.get("import") == "1")
     body += '<div class="ledger-sections">' + sections + '</div>'
     # An open form asks before a link on the page discards what was typed. A month can arrive in place, so the

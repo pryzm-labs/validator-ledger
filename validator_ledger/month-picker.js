@@ -1,20 +1,43 @@
-// An open month or recurring form asks before a link on the Monthly ledger discards unsaved changes.
+// Unsaved edits: any page with a form asks before it is left with them, or before a link replaces them in place.
 (() => {
-  const selector = ".month-editor form[method=post], #recurring form[method=post]";
-  const values = form => new URLSearchParams(new FormData(form)).toString();
+  const selector = "form[method=post]";
+  // What a form holds: files by name, and fields that wait disabled during a fetch too, so enabling them is no edit.
+  const values = form => JSON.stringify([...form.elements].map(field =>
+    field.type === "file" ? [...field.files].map(file => file.name)
+      : field.type === "checkbox" || field.type === "radio" ? field.checked : field.value));
   // What each form held when it appeared; page-swap.js announces forms that arrive later.
   const initial = new WeakMap();
   // A form the server refused holds typed values that were never saved, so it starts out changed.
-  const refused = form => form.querySelector('[aria-invalid="true"], [role="alert"]') !== null;
+  const refused = form => form.querySelector("[data-rejection]") !== null;
   const remember = root => {
     for (const form of root.querySelectorAll(selector)) if (!initial.has(form)) initial.set(form, refused(form) ? "" : values(form));
   };
   remember(document);
-  document.addEventListener("ledger:content", event => remember(event.detail));
+  // Once the operator agrees to discard, leaving does not ask again; forms that arrive in place start afresh.
+  let discarded = false;
+  document.addEventListener("ledger:content", event => {
+    discarded = false;
+    remember(event.detail);
+  });
   const changed = except => [...document.querySelectorAll(selector)]
     .some(form => form !== except && initial.has(form) && values(form) !== initial.get(form));
-  // page-swap.js asks this before Back or Forward replaces a form, and before a save in place replaces the others.
+  // retrieval-progress.js asks this before it reloads the page at the end of a fetch.
   window.ledgerUnsaved = changed;
+  // page-swap.js asks through this before Back, Forward or a save in place replaces forms. True means go ahead.
+  window.ledgerDiscard = (message, except) => !changed(except) || (discarded = window.confirm(message));
+
+  // The form being sent saves its own edits, whether in place or as an ordinary post.
+  let sending = null;
+  document.addEventListener("submit", event => {
+    sending = event.target;
+  }, true);
+  // page-swap.js calls this when it holds a save back, so that form's edits still count when leaving.
+  window.ledgerNotSending = () => { sending = null; };
+  window.addEventListener("beforeunload", event => {
+    if (discarded || !changed(sending)) return;
+    event.preventDefault();
+    event.returnValue = "";
+  });
 
   document.addEventListener("click", event => {
     const link = event.target.closest("a[href]");
@@ -22,13 +45,13 @@
       return;
     }
     const target = new URL(link.href, location.href);
-    // A link to another page is left alone; a jump within this view keeps the edits.
-    // A rejected save is shown at /action, so the ledger's own path is named here.
-    const here = location.pathname === "/monthly" && target.search === location.search && target.hash;
-    if (target.pathname !== "/monthly" || here) {
+    // A link that loads a page is left to the browser's prompt; one to this same view replaces nothing.
+    const here = target.pathname === location.pathname && target.search === location.search;
+    // page-swap.js asks about in-place links itself, before it starts the swap.
+    if (!link.matches("[data-swap]") || here || window.ledgerSwaps) {
       return;
     }
-    if (changed() && !window.confirm("Discard unsaved changes?")) {
+    if (!window.ledgerDiscard("Discard unsaved changes?")) {
       event.preventDefault();
     }
   });

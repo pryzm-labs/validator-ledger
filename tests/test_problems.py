@@ -312,3 +312,26 @@ def test_redaction_covers_spaces_quotes_and_file_addresses():
     assert r('bad "1500"') == 'bad "[value]"'
     assert r("see file:///Users/someone/north/p.json now") == "see file://… now"
     assert r("GET http://user:secret@x.example:8080/a failed") == "GET http://x.example:8080/… failed"
+
+
+def test_a_failed_save_whose_form_cannot_be_redrawn_is_logged_once(workspace, monkeypatch):
+    web, home = workspace
+    form = Forms(web.get("/monthly?month=2025-02")).actions["p-month"]
+
+    def missing(*args, **kwargs):
+        raise KeyError("x")
+    monkeypatch.setattr(practical_actions, "submit", missing)
+    monkeypatch.setattr(web.server.app, "render", fail)
+    send(web, dict(form, mainnet_usd="10"), 400)
+    [entry] = lines(home)
+    assert (entry["kind"], entry["status"], entry["action"], entry["error"]) == ("error", 400, "p-month", "KeyError")
+
+
+def test_the_posted_action_name_is_redacted_and_cut(workspace, monkeypatch):
+    web, home = workspace
+    form = Forms(web.get("/monthly?month=2025-02")).actions["p-month"]
+    monkeypatch.setattr(web.server.app, "apply", fail)
+    send(web, dict(form, action=f"p-{ADDRESS}" + "-" * 200), 500)
+    [entry] = lines(home)
+    assert ADDRESS not in (home / problems.FILE).read_text()
+    assert entry["action"] == ("p-[address]" + "-" * 200)[:64] and len(entry["action"]) == 64

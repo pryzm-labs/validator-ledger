@@ -199,10 +199,12 @@ def period_sentence(profile, recorded, adjusted):
     """What the selected stake accounts for over the period, from the recorded and stake-adjusted monthly statements.
 
     Only months with both figures are summed. A blank or partial month makes the amount a minimum, so no
-    percentage is given and the months' gaps are named."""
+    percentage is given, the months' gaps are named and only months with both figures in full count as complete.
+    A recorded total of zero or less has no meaningful share, so it gets no percentage either."""
     from decimal import Decimal
     from .dashboard_html import esc
     from .practical_dashboard import fmt, stake_gap
+    from .practical_overview import _month_text
 
     known = [(a, b) for a, b in zip(recorded, adjusted) if a["net"] is not None and b["net"] is not None]
     if not known:
@@ -214,13 +216,16 @@ def period_sentence(profile, recorded, adjusted):
     incomplete = [b for a, b in zip(recorded, adjusted)
                   if a["net"] is None or b["net"] is None or b.get("partial_stake_adjustment")]
     if not incomplete:
-        share = (Decimal(effect) * 100 / Decimal(total)).quantize(Decimal("0.1")) if total else None
+        share = (Decimal(effect) * 100 / Decimal(total)).quantize(Decimal("0.1")) if total > 0 else None
         return ('<p class="period-answer">' + lead + amounts + (f' (<strong>{share}%</strong>)' if share is not None else '')
                 + '.</p>')
-    gaps = list(dict.fromkeys("Missing " + gap for gap in map(stake_gap, incomplete) if gap))
+    gaps = ["Missing recorded net protocol revenue for " + _month_text(a["month"]) for a in recorded if a["net"] is None]
+    gaps = list(dict.fromkeys(gaps + ["Missing " + gap for gap in map(stake_gap, incomplete) if gap]))
     notes = '<ul class="comparison-gaps">' + ''.join('<li>' + esc(gap) + '.</li>' for gap in gaps) + '</ul>' if gaps else ''
-    return ('<p class="period-answer">' + lead + 'at least ' + amounts
-            + f' in {len(known)} of {len(recorded)} months.</p>' + notes)
+    complete = len(recorded) - len(incomplete)
+    coverage = (f', complete in {complete} of {len(recorded)} months' if complete
+                else ', with no month fully covered')
+    return '<p class="period-answer">' + lead + 'at least ' + amounts + coverage + '.</p>' + notes
 
 
 def summary(root, profile, history, recorded):
@@ -292,8 +297,9 @@ def scenarios(root, profile, history, baseline):
     return (revenue_view_setting(profile) + panel("Revenue scenarios", '<p>Views B–D model changes in stake-dependent earnings. Network charges, invoices, '
                   'subsidies and operator hours stay fixed. B and C cover your stake with the selected providers ('
                   + esc(providers) + '): B removes your direct stake, and C also removes the pool matching '
-                  'it attracts. Unknown amounts are left out. D removes whole pools as an independent scenario. '
-                  'The effect of everything you selected, month by month, is on '
-                  '<a href="/stake#monthly-effect">Summary</a>.</p>' + estimate_note
+                  'it attracts. Unknown amounts are left out. D removes whole pools as an independent scenario.'
+                  # Summary draws the monthly effect only when there is stake history to show.
+                  + (' The effect of everything you selected, month by month, is on '
+                     '<a href="/stake#monthly-effect">Summary</a>.' if attribution else '') + '</p>' + estimate_note
                   + summary_table(totals, fields) + estimated_notes + pool_form, anchor="revenue-scenarios")
             + direct + bonus)

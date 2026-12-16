@@ -12,6 +12,7 @@ from validator_ledger.dashboard_appearance import THEMES, read_theme, save_theme
 from validator_ledger.dashboard_profile import InputError
 
 META = b'<meta name="color-scheme" content="light dark">'
+DARK_META = b'<meta name="color-scheme" content="dark">'
 
 
 def test_read_theme_defaults_to_system(tmp_path):
@@ -50,7 +51,7 @@ def test_pages_carry_the_saved_mode(tmp_path):
         build(web, tmp_path / "ledger")
         for path in ("/overview", "/validators", "/settings", "/monthly"):
             page = web.get(path)
-            assert b'<html lang="en" data-theme="dark">' in page and META in page, path
+            assert b'<html lang="en" data-theme="dark">' in page and DARK_META in page, path
         save_theme(home, "system")
         assert b"data-theme" not in web.get("/overview")
 
@@ -62,7 +63,7 @@ def test_the_error_page_carries_the_mode(tmp_path):
         save_theme(home, "dark")
         status, page = web.request("GET", "/no-such-page")
         assert status == 404
-        assert b'<html lang="en" data-theme="dark">' in page and META in page
+        assert b'<html lang="en" data-theme="dark">' in page and DARK_META in page
 
 
 def test_settings_offers_the_three_modes(tmp_path):
@@ -99,6 +100,11 @@ def test_an_unknown_mode_is_refused_on_its_form(tmp_path):
         page = web.post("/settings", "appearance", {"theme": "blue"}, expected=400).decode()
         assert "Choose System, Light or Dark." in page and 'id="appearance"' in page
         assert not (home / "appearance.json").exists()
+        assert 'name="theme" value="system" checked' in page          # the saved choice stays chosen
+        save_theme(home, "dark")
+        page = web.post("/settings", "appearance", {"theme": "blue"}, expected=400).decode()
+        chosen = page.split('id="appearance"')[1].split("</form>")[0]
+        assert 'name="theme" value="dark" checked' in chosen and chosen.count(" checked") == 1
 
 
 def test_the_mode_saves_during_a_fetch(tmp_path, monkeypatch):
@@ -137,3 +143,37 @@ def test_a_pathological_file_never_stops_a_page(tmp_path):
         assert b"data-theme" not in web.get("/overview")
         status, page = web.request("GET", "/no-such-page")
         assert status == 404 and b"<html" in page
+
+
+def test_the_color_scheme_hint_follows_the_saved_mode(tmp_path):
+    # The browser's own controls and scrollbars match a forced mode; System lets the browser choose.
+    home = tmp_path / "home"
+    with local_server(home) as web:
+        build(web, tmp_path / "ledger")
+        for theme, content in (("light", b"light"), ("dark", b"dark"), ("system", b"light dark")):
+            save_theme(home, theme)
+            for path in ("/overview", "/settings", "/no-such-page"):
+                page = web.request("GET", path)[1]
+                assert page.count(b'<meta name="color-scheme"') == 1, (theme, path)
+                assert b'<meta name="color-scheme" content="' + content + b'">' in page, (theme, path)
+
+
+def test_saving_a_mode_leaves_the_printable_statement_unchanged(tmp_path):
+    home = tmp_path / "home"
+    with local_server(home) as web:
+        build(web, tmp_path / "ledger")
+        before = web.get("/download?kind=print")
+        assert b"<table" in before
+        for theme in ("dark", "light"):
+            send(web, dict(Forms(web.get("/settings")).actions["appearance"], theme=theme), 303)
+            assert read_theme(home) == theme and web.get("/download?kind=print") == before, theme
+
+
+def test_a_mode_saves_with_no_validator_open(tmp_path):
+    home = tmp_path / "home"
+    with local_server(home) as web:
+        token = Forms(web.get("/setup")).actions["open"]["token"]
+        send(web, dict(action="appearance", theme="dark", token=token), 303)
+        assert read_theme(home) == "dark"
+        page = web.get("/setup")
+        assert b'<html lang="en" data-theme="dark">' in page and b'value="practical-create"' in page   # still nothing open

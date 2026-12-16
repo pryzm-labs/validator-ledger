@@ -78,7 +78,7 @@ def table_note(text):
 
 
 _CONTROL = re.compile(r'<(/?)(input|select|option|textarea)\b[^>]*>', re.I)
-_DETAILS = re.compile(r'<details\b[^>]*>|</details>|role="alert"')
+_DETAILS = re.compile(r'<details\b[^>]*>|</details>|data-rejection')
 _UNTYPED = {"hidden", "file", "password", "submit", "button", "reset", "image"}
 
 
@@ -162,8 +162,10 @@ def place_message(inner, message, field=""):
     controls = [item for item in _controls(inner) if not item[1] and item[2] != "option" and visible(item[2], item[3])]
     target = next((item for item in controls if field and item[3].get("name") == field), None)
     first = target or (controls[0] if controls else None)
+    # data-rejection marks the one message reveal() opens a folded section for.
+    notice = f'<p class="notice" role="alert" data-rejection>{esc(message)}</p>'
     if first is None:
-        return f'<p class="notice" role="alert">{esc(message)}</p>' + inner
+        return notice + inner
     found, _, tag, attrs = first
     attrs["autofocus"] = None
     note = ""
@@ -171,18 +173,29 @@ def place_message(inner, message, field=""):
         marker = "error-" + field
         attrs["aria-invalid"] = "true"
         attrs["aria-describedby"] = (attrs.get("aria-describedby", "") + " " + marker).strip()
-        note = f'<span class="field-error" role="alert" id="{esc(marker)}">{esc(message)}</span>'
+        note = f'<span class="field-error" role="alert" id="{esc(marker)}" data-rejection>{esc(message)}</span>'
     end = found.end()
     if target and tag != "input":
         close = inner.lower().find(f'</{tag}>', end)
         end = close + len(tag) + 3 if close >= 0 else end
-    body = inner[:found.start()] + _tag(tag, attrs) + inner[found.end():end] + note + inner[end:]
-    return body if target else f'<p class="notice" role="alert">{esc(message)}</p>' + body
+    control = _tag(tag, attrs) + inner[found.end():end]
+    if not target:
+        return notice + inner[:found.start()] + control + inner[end:]
+    # A message inside the label would be read with its name and again as its description, so it follows the label;
+    # one wrapper keeps the two in the field's place in a grid.
+    lower = inner.lower()
+    opened = lower.rfind("<label", 0, found.start())
+    closed = lower.find("</label>", end)
+    if opened >= 0 and lower.find("</label>", opened, found.start()) < 0 and closed >= 0:
+        closed += len("</label>")
+        return (inner[:opened] + '<div class="field-rejected">' + inner[opened:found.start()] + control
+                + inner[end:closed] + note + '</div>' + inner[closed:])
+    return inner[:found.start()] + control + note + inner[end:]
 
 
 def reveal(body):
-    """Open every collapsed section that holds a rejection message."""
-    if 'role="alert"' not in body or '<details' not in body:
+    """Open the collapsed sections that hold the placed rejection message, and no others."""
+    if 'data-rejection' not in body or '<details' not in body:
         return body
     stack, wanted = [], set()
     for found in _DETAILS.finditer(body):
@@ -286,7 +299,8 @@ def scroll_table(markup, headers, label=""):
 
 
 def _exact_sol(value, signed):
-    text = f"{abs(value):,.9f}".rstrip("0").rstrip(".")
+    # Kamino figures derived from USD can hold less than one lamport; say so rather than show 0.
+    text = "<0.000000001" if 0 < abs(value) < Decimal("0.000000001") else f"{abs(value):,.9f}".rstrip("0").rstrip(".")
     return ("-" if value < 0 else "+" if signed and value > 0 else "") + text
 
 

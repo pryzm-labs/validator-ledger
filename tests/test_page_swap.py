@@ -105,7 +105,7 @@ def test_a_save_in_place_never_loses_typed_or_refused_values():
     picker = (SCRIPTS / "month-picker.js").read_text()
     progress = (SCRIPTS / "retrieval-progress.js").read_text()
     # A second press while a save runs is ignored, not sent as an ordinary post.
-    assert re.search(r"if \(busy\) \{\s*event\.preventDefault\(\);\s*return;\s*\}", swap)
+    assert re.search(r"if \(busy\) \{\s*event\.preventDefault\(\);\s*window\.ledgerNotSending\?\.\(\);\s*return;\s*\}", swap)
     # Only an answer holding the submitted form replaces it, and only a save that stayed on this page lands here.
     assert 'input[name=action][value="${action}"]' in swap and "pathname === location.pathname" in swap
     # Values the server refused are unsaved until saved again.
@@ -127,3 +127,72 @@ def test_saves_in_place_are_announced_and_failures_stay_on_the_page(tmp_path):
     assert "document.write" not in swap and "could not finish this save" in swap
     # Buttons outside a waiting form are enabled again with it when the fetch ends.
     assert 'document.querySelectorAll("fieldset.waiting, button.waiting")' in progress
+
+
+def test_a_post_answer_never_becomes_an_address_to_return_to():
+    swap = (SCRIPTS / "page-swap.js").read_text()
+    # A refused ordinary post is shown at /action, which only answers a post: Back to it must not ask the server
+    # for /action. That page keeps its own history entry, and its links load the ordinary way.
+    assert 'const answer = () => location.pathname === "/action";' in swap
+    assert re.search(r'if \(!answer\(\)\) history\.replaceState\(', swap)
+    click = swap.split('document.addEventListener("click"')[1].split("});")[0]
+    assert "answer()" in click
+    assert "pushState" not in swap.split("async function save")[1].split("\n  }\n")[0]
+
+
+def test_a_chosen_file_counts_as_an_edit_and_the_reload_keeps_the_section():
+    progress = (SCRIPTS / "retrieval-progress.js").read_text()
+    # FormData turns every file into "[object File]", so the file's name is compared instead.
+    assert "new URLSearchParams(new FormData(form))" not in progress
+    assert re.search(r"typeof value === \"string\" \? value : value\.name", progress)
+    # The reload at the end of a fetch returns to the section the operator was reading.
+    assert "url.hash = location.hash;" in progress.split("async function poll")[1].split("location.reload()")[0]
+
+
+def test_leaving_a_page_with_unsaved_edits_asks_first():
+    picker = (SCRIPTS / "month-picker.js").read_text()
+    swap = (SCRIPTS / "page-swap.js").read_text()
+    # Every post form is watched, files by name and fields that wait during a fetch too.
+    assert 'const selector = "form[method=post]";' in picker and "[...form.elements]" in picker
+    assert "file.name" in picker
+    # Only a placed rejection starts a form out changed; other notices inside a form do not.
+    assert "form.querySelector(\"[data-rejection]\")" in picker
+    # The browser's own prompt, except for the form being sent, or after the operator already agreed to discard.
+    unload = picker.split('window.addEventListener("beforeunload"')[1].split("});")[0]
+    assert "discarded" in unload and "changed(sending)" in unload and "event.preventDefault()" in unload
+    assert re.search(r'document\.addEventListener\("submit", event => \{\s*sending = event\.target;\s*\}, true\)', picker)
+    # In-place swaps ask through the same tracking, so an agreed discard is not asked about twice.
+    assert "window.ledgerDiscard = " in picker and "window.ledgerUnsaved = changed" in picker
+    assert "window.confirm" not in swap and swap.count("discard(") >= 2
+
+
+def test_every_page_with_a_post_form_loads_the_unsaved_edits_script(web):
+    script = DASHBOARD_SCRIPTS["/month-picker.js"][2]
+    pages = ("/settings", "/stake?view=wallets", "/validators", "/monthly", "/overview", "/reports", "/stake")
+    with_forms = 0
+    for path in pages:
+        policy, html = page(web, path)
+        if '<form method="post"' in html:
+            with_forms += 1
+            assert html.count(script) == 1, path
+            assert f"'{DASHBOARD_SCRIPTS['/month-picker.js'][1]}'" in policy, path
+        else:
+            assert script not in html, path
+    assert with_forms >= 4
+    _, setup = page(web, "/setup")
+    assert '<form method="post"' in setup and setup.count(script) == 1
+
+
+def test_a_tab_switch_asks_before_it_starts_and_a_refused_save_is_not_left_marked_as_sent():
+    picker = (SCRIPTS / "month-picker.js").read_text()
+    swap = (SCRIPTS / "page-swap.js").read_text()
+    # The in-place link handler asks first, so Cancel keeps the page and its edits: nothing is fetched or swapped.
+    click = swap.split('document.addEventListener("click"')[1].split("});")[0]
+    assert click.index("discard(") < click.index("event.preventDefault();\n    go(")
+    # With page-swap loaded it alone asks about in-place links, so the question is never asked twice or too late.
+    assert "window.ledgerSwaps = true" in swap
+    assert "window.ledgerSwaps" in picker.split('document.addEventListener("click"')[1]
+    # A save page-swap refuses to send (another form's edits kept, or one already under way) no longer counts as sent.
+    submit = swap.split('document.addEventListener("submit"')[1].split("\n  });")[0]
+    assert submit.count("window.ledgerNotSending?.()") == 2
+    assert "window.ledgerNotSending = () => { sending = null; };" in picker

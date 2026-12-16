@@ -211,8 +211,8 @@ a.secondary-action:not(.button) { display: inline-flex; align-items: center; min
 button.subtle { background: none; color: var(--accent); text-decoration: underline; padding: 0; margin: 0; min-height: 0;
   box-shadow: none }
 button.subtle:hover { background: none; color: var(--accent-strong); box-shadow: none }
-/* Success messages float at the bottom right and fade; errors stay beside their form. */
-.toast { position: fixed; right: 24px; bottom: 24px; z-index: 20; max-width: min(24rem, calc(100vw - 48px));
+/* Success messages float at the bottom right and fade; errors stay beside their form. Clicks pass through to the page. */
+.toast { position: fixed; right: 24px; bottom: 24px; z-index: 20; max-width: min(24rem, calc(100vw - 48px)); pointer-events: none;
   display: flex; align-items: center; gap: 10px; padding: 12px 16px; border: 1px solid var(--gain-border); border-radius: var(--radius-card);
   background: var(--gain-bg); color: var(--text); font-weight: 500; box-shadow: 0 8px 24px var(--shadow);
   animation: toast-in .25s ease-out, toast-out .4s ease-in 4s forwards }
@@ -253,6 +253,8 @@ tbody tr:last-child :is(th,td) { border-bottom: 0 }
 .metric-value { font-size: clamp(20px,2.1vw,30px); letter-spacing: -.7px; font-weight: 500; font-variant-numeric: tabular-nums; line-height: 1.25; margin: 5px 0 }
 .panel-head,.report-toolbar,.actions { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 9px; align-items: baseline }
 .actions { gap: .5rem .75rem; justify-content: flex-start }
+/* Buttons side by side line up with their row; one that stands alone keeps the gap above it. */
+.actions button,.actions .button,.report-toolbar button { margin-top: 0 }
 .chart,svg { max-width: 100%; height: auto }
 @media (min-width:1700px) { :root { font-size: var(--size-4) } }
 @media (max-width:1050px) { aside { width: 194px } main { margin-left: 194px } .setup-layout,.report-grid { grid-template-columns: 1fr } }
@@ -399,6 +401,7 @@ td a { overflow-wrap: break-word }
 @media (max-width:560px) {
   aside nav { grid-template-columns: repeat(3,minmax(0,1fr)) }
   aside nav a { min-height: 44px }
+  .switcher-links a { display: flex; align-items: center; min-height: 44px }
   .period-link,.section-links a,.page-destination,.parent-page,.view-nav a { min-height: 44px }
   .view-nav:has(> a:nth-child(3)) { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)) }
   .view-nav:has(> a:nth-child(3):last-child) { grid-template-columns: repeat(3,minmax(0,1fr)) }
@@ -417,6 +420,9 @@ td a { overflow-wrap: break-word }
 @media print {
   .section-links,.view-nav,.page-destinations,.page-destination,.parent-page { display: none }
 }
+/* A refused field and its message share one place in the layout; the message follows the label, not inside it. */
+.field-rejected { display: flex; flex-direction: column; min-width: 0; max-width: 55rem }
+.field-grid .field-rejected:has(input[name="address"]) { grid-column: 1 / -1 }
 .field-error { display: block; color: var(--loss); font-size: var(--size-1); font-weight: 600; margin-top: .25rem }
 [aria-invalid="true"] { border-color: var(--loss) }
 fieldset.waiting { border: 0; margin: 0; padding: 0; min-width: 0; opacity: .6 }
@@ -425,6 +431,7 @@ fieldset.waiting { border: 0; margin: 0; padding: 0; min-width: 0; opacity: .6 }
 .chart-legend li { display: flex; align-items: center; gap: 6px }
 .chart-scroll { overflow-x: auto; max-width: 100% }
 .monthly-chart { display: block; max-width: none }
+@media print { .chart-scroll { overflow: visible } .monthly-chart { max-width: 100%; height: auto } }
 .monthly-chart a { cursor: pointer }
 .chart-hit { fill: transparent }
 .monthly-chart a:hover .chart-hit, .monthly-chart a:focus-visible .chart-hit { fill: var(--surface-sunk) }

@@ -302,6 +302,67 @@ def test_the_month_editor_shows_and_follows_recurring_values(tmp_path):
         assert cells(web.get("/monthly").decode(), "2025-02")[6] == "3,125.00"
 
 
+def test_clearing_a_schedule_field_keeps_following_the_recurring_time(tmp_path):
+    with local_server(tmp_path / "home") as web:
+        root = tmp_path / "ledger"
+        build(web, root)
+        finance.save_recurring(root, RECURRING)
+        # A blank schedule field means the usual schedule: 40 h a week, 8 h a day, 52 weeks.
+        submit(web, "2025-02", full_time_hours_week="", hours_per_day="", weeks_per_year="", notes="Cleared")
+        saved = finance.read_months(root)["2025-02"]
+        assert not finance.own_time(saved) and saved["notes"] == "Cleared"
+        assert cells(web.get("/monthly").decode(), "2025-02")[2] == "Recurring"
+
+
+def test_a_rejected_save_keeps_use_the_recurring_time_again_ticked(tmp_path):
+    with local_server(tmp_path / "home") as web:
+        root = tmp_path / "ledger"
+        build(web, root)
+        finance.save_recurring(root, RECURRING)
+        submit(web, "2025-02", weekly_hours="12")
+        url = "/monthly?month=2025-02"
+        page = web.post(url, "p-month", dict(filled(web.get(url), "p-month"), use_recurring_time="yes", mainnet_usd="1x"),
+                        expected=400).decode()
+        box = re.search(r'<input[^>]* name="use_recurring_time"[^>]*>', page).group(0)
+        assert "checked" in box
+        assert "checked" not in re.search(r'<input[^>]* name="use_recurring_time"[^>]*>', web.get(url).decode()).group(0)
+
+
+def test_an_unreadable_recurring_file_says_how_to_recover(tmp_path):
+    with local_server(tmp_path / "home") as web:
+        root = tmp_path / "ledger"
+        build(web, root)
+        (root / finance.RECURRING_FILE).write_text("{")
+        status, body = web.request("GET", "/monthly")
+        page = body.decode()
+        assert status == 409 and "monthly-recurring.json" in page
+        assert "Rename or remove it" in page and "Local workspace" in page      # what to do, and where the file is
+        assert web.request("GET", "/settings")[0] == 200
+
+
+def test_the_inputs_export_says_it_holds_only_months_own_entries(tmp_path):
+    with local_server(tmp_path / "home") as web:
+        root = tmp_path / "ledger"
+        build(web, root)
+        finance.save_recurring(root, RECURRING)
+        section = web.get("/monthly").decode().split('id="import"')[1].split("</details>")[0]
+        assert "Export monthly inputs CSV" in section
+        assert "only what each month has entered itself" in section and "recurring values are not included" in section
+        assert web.get("/download?kind=inputs").decode().count("\n") == 1        # the header row alone, as before
+
+
+def test_a_month_with_only_notes_or_one_off_hours_reads_in_progress(tmp_path):
+    with local_server(tmp_path / "home") as web:
+        build(web, tmp_path / "ledger")
+        web.post("/monthly?month=2025-02", "p-month", dict(notes="Started the invoices"))
+        web.post("/monthly?month=2025-03", "p-month", dict(one_off_hours="4"))
+        page = web.get("/monthly").decode()
+        assert cells(page, "2025-02")[1] == cells(page, "2025-03")[1] == "Partial in progress"
+        assert cells(page, "2025-04")[1] == "Missing not started"
+        # The status words other code compares are unchanged: Overview still lists these months as having no costs.
+        assert "February, March and April 2025 have no costs or time entered." in web.get("/overview").decode()
+
+
 def test_a_converted_invoice_is_the_months_own_amount(tmp_path):
     with local_server(tmp_path / "home") as web:
         root = tmp_path / "ledger"
@@ -383,7 +444,8 @@ def test_an_open_editor_loads_the_unsaved_edits_script_and_a_closed_page_does_no
         assert script in web.get("/monthly?month=2025-02") and script in web.get("/monthly?edit=recurring")
         source = web.get("/month-picker.js").decode()
         assert "Discard unsaved changes?" in source and "data-month-picker" not in source
-        assert ".month-editor" in source and "#recurring" in source
+        # Links that open a month or the recurring form in place ask first; other links get the browser's own prompt.
+        assert 'link.matches("[data-swap]")' in source and '"beforeunload"' in source
 
 
 def test_exports_gain_the_recurring_column_only_when_recurring_values_exist(tmp_path):

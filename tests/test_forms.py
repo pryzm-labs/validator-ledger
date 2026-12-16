@@ -47,14 +47,35 @@ def test_message_sits_beside_its_field_or_at_the_top():
     assert 'aria-invalid="true"' in beside and 'aria-describedby="error-label"' in beside
     assert beside.count("autofocus") == 1 and beside.count('role="alert"') == 1
     top = html.place_message(FORM, "Check the <values>.", "missing")
-    assert top.startswith('<p class="notice" role="alert">Check the &lt;values&gt;.</p>') and top.count("autofocus") == 1
+    assert top.startswith('<p class="notice" role="alert" data-rejection>Check the &lt;values&gt;.</p>')
+    assert top.count("autofocus") == 1
     assert html.place_message(FORM, "", "label") == FORM
 
 
-def test_reveal_opens_the_sections_that_hold_the_message():
-    body = '<details><summary>A</summary><p role="alert">x</p></details><details><summary>B</summary></details>'
-    assert html.reveal(body) == body.replace("<details><summary>A", "<details open><summary>A")
-    assert html.reveal("<details open><p role=\"alert\">x</p></details>") == "<details open><p role=\"alert\">x</p></details>"
+def test_reveal_opens_only_the_section_that_holds_the_placed_rejection():
+    placed = html.place_message(FORM, "Use a date.", "label")
+    other = '<p class="notice" role="alert">A fetch stopped.</p>'
+    body = (f'<details><summary>A</summary>{placed}</details><details><summary>B</summary>{other}</details>'
+            '<details><summary>C</summary></details>')
+    # Another alert on the page (a stopped fetch, a period notice) leaves its section folded.
+    assert html.reveal(body) == body.replace("<details><summary>A", "<details open><summary>A", 1)
+    top = html.place_message(FORM, "Check the values.", "missing")
+    assert html.reveal(f"<details>{top}</details>") == f"<details open>{top}</details>"
+    assert html.reveal(f"<details open>{placed}</details>") == f"<details open>{placed}</details>"
+
+
+def test_a_field_message_is_read_once_and_stays_tied_to_its_field():
+    for inner in (FORM, html.input_field("Fee", "label", "1", "decimal", unit="%")):
+        beside = html.place_message(inner, "Use a date.", "label")
+        label = re.search(r"<label>.*?</label>", beside[beside.index("<label"):], re.S).group(0)
+        # The label names the field only; the message follows it and is announced as its description.
+        assert 'name="label"' in label and "Use a date." not in label
+        control = re.search(r'<input[^>]* name="label"[^>]*>', beside).group(0)
+        assert 'aria-describedby="error-label"' in control
+        assert beside.index(label) + len(label) <= beside.index('id="error-label"')
+        # Field and message stay together in one place of the layout.
+        assert re.search(r'<div class="field-rejected"><label>.*?</label><span class="field-error"[^>]*>Use a date\.</span></div>',
+                         beside, re.S)
 
 
 def rejected_form(action, inner, **options):
@@ -158,6 +179,29 @@ def test_a_rejected_save_returns_to_its_form(ledger, action):
     assert "p-month" in Forms(web.get("/monthly?month=2025-02")).actions
 
 
+@pytest.mark.parametrize("page, action, changes, field", [
+    ("/settings", "p-period", dict(name="Kept", start_month="2025-13", end_month="2025-04"), "start_month"),
+    ("/settings", "p-period", dict(name="Kept", start_month="2025-04", end_month="2025-02"), "end_month"),
+    (HISTORICAL_REVIEW, "p-payer", dict(epoch="801", stream="vat", payer="nobody", evidence="Kept"), "payer"),
+    (HISTORICAL_REVIEW, "p-payer", dict(epoch="801", stream="other", payer="operator", evidence="Kept"), "stream"),
+])
+def test_a_rejection_names_the_field_that_is_wrong(ledger, page, action, changes, field):
+    web, _ = ledger
+    body = web.post(page, action, changes, expected=400).decode()
+    again = form_markup(body, action)
+    control = re.search(r'<(?:input|select)[^>]* name="%s"[^>]*>' % field, again).group(0)
+    assert 'aria-invalid="true"' in control and f'id="error-{field}"' in again
+
+
+@pytest.mark.parametrize("action, changes", [("p-provider-selection", {"Vault": "yes", "direct": "yes"}),
+                                             ("p-vault-estimate", {"enabled": "yes"})])
+def test_stake_summary_saves_land_at_their_form(ledger, action, changes):
+    web, _ = ledger
+    fields = dict(Forms(web.get("/stake")).actions[action], **changes)
+    assert web.server.app.apply(fields, {}) == "/stake?done=saved#providers"
+    assert 'id="providers"' in web.get("/stake?done=saved").decode()
+
+
 def test_a_generic_rejection_returns_to_the_form_without_echoing_input(ledger):
     web, _ = ledger
     page, changes = REJECTED["p-wallet"][:2]
@@ -170,6 +214,20 @@ def test_actions_without_a_form_keep_the_problem_page(ledger):
     # Commission checks have no form page to return to, so a refusal keeps the problem page.
     body = web.post(HISTORICAL_REVIEW, "p-verify", dict(epoch="not-an-epoch"), expected=400).decode()
     assert "Back button" in body and "Choose an epoch in the current statement." in body
+
+
+def test_a_stale_mapping_removal_returns_to_the_historical_review(ledger):
+    web, root = ledger
+    mapping = dict(role="Reward recipient", account=WALLET, start_date="2025-02-01", end_date="2025-03-01",
+                   source="Synthetic mapping evidence")
+    web.post(HISTORICAL_REVIEW, "p-map", mapping)
+    remove = Forms(web.get(HISTORICAL_REVIEW)).actions["p-unmap"]
+    web.post(HISTORICAL_REVIEW, "p-map", dict(mapping, start_date="2025-03-01", end_date=""))     # the mappings change elsewhere
+    before = stored(root)
+    body = send(web, remove, 400)
+    assert "Back button" not in body and "changed elsewhere" in body
+    assert 'name="action" value="p-map"' in body           # the historical review, where the mappings are listed
+    assert stored(root) == before
 
 
 def test_a_rejected_form_escapes_what_was_typed_and_drops_foreign_fields(ledger):
@@ -252,10 +310,35 @@ def test_a_form_from_another_validator_is_refused(tmp_path, monkeypatch):
 
 def test_every_practical_form_carries_its_validator_and_record(ledger):
     web, _ = ledger
-    for page in ("/monthly?month=2025-02", "/settings", "/stake", "/stake?view=scenarios", HISTORICAL_REVIEW):
+    seen = {}
+    for page in ("/monthly?month=2025-02", "/settings", "/stake", "/stake?view=scenarios", HISTORICAL_REVIEW,
+                 "/stake?view=epochs&epoch=801", "/stake?view=wallets", "/stake?view=capital"):
         for action, fields in Forms(web.get(page)).actions.items():
             if action.startswith("p-"):
                 assert len(fields["workspace"]) == 64 and "stamp" in fields, (page, action)
+                seen.setdefault(page, set()).add(action)
+    # By epoch, Wallets and Kamino each hold forms of their own, so the check reaches them.
+    assert {"p-provider-observation", "p-sfdp"} <= seen["/stake?view=epochs&epoch=801"]
+    assert "p-wallet" in seen["/stake?view=wallets"]
+    assert "p-capital-settings" in seen["/stake?view=capital"]
+
+
+def test_a_rejected_vault_estimate_returns_to_the_stake_summary(ledger):
+    web, root = ledger
+    switch = Forms(web.get("/stake")).actions["p-vault-estimate"]
+    assert switch["enabled"] == "yes"
+    send(web, dict(switch), 303)            # turned on in another tab
+    before = stored(root)
+    # The switch now offers the other value, so the refusal sits at the top of the page above the switch as it is now.
+    for stale in (switch, dict(Forms(web.get("/stake")).actions["p-vault-estimate"], enabled="maybe")):
+        body = send(web, stale, 400)
+        assert "Back button" not in body and body.count('<div class="notice" role="alert">') == 1
+        assert ("changed elsewhere" if stale is switch else "Choose whether to use the Vault target estimate.") in body
+        assert 'role="alert"' not in form_markup(body, "p-vault-estimate")
+        assert body.index('role="alert"') < body.index('role="switch" aria-checked="true"')
+        assert stored(root) == before
+    send(web, Forms(body.encode()).actions["p-vault-estimate"], 303)       # the switch on the returned page still works
+    assert "vault_estimate_period" not in read_profile(root)
 
 
 def blocked_job(web, monkeypatch, fail=False, start=None):
@@ -371,6 +454,18 @@ def test_pages_render_during_a_job_once_a_statement_exists(ledger, monkeypatch):
     assert read_profile(root)["job"]["state"] == "Complete"
     assert finance.read_months(root)["2025-05"]["mainnet_usd"] == "410"
     assert "<fieldset disabled" not in web.get("/settings").decode()
+
+
+def test_during_a_fetch_the_months_table_lists_the_new_period_in_order(ledger, monkeypatch):
+    web, _ = ledger
+    period = filled(web.get("/settings"), "p-period")
+    # The saved statement covers February to April; the new period runs January to March.
+    release = blocked_job(web, monkeypatch, start=dict(period, start_month="2025-01", end_month="2025-03"))
+    try:
+        page = web.get("/monthly").decode()
+        assert re.findall(r'<tr[^>]* id="month-(\d{4}-\d{2})"', page) == ["2025-01", "2025-02", "2025-03"]
+    finally:
+        end_job(web, release)
 
 
 def test_the_first_fetch_keeps_the_loading_screen(tmp_path, monkeypatch):

@@ -289,7 +289,9 @@ def statement(root, profile, history, mode="A", attribution=None, *, covered_onl
             finance.own_time(own) if k == "operator_time" else
             own["management_usd"] != "" or own["management_estimate_pct"] != "" if k == "management" else own[k] != "")]
         row.update(recurring_inputs=[finance.INPUT_LABELS[k] for k in used],
-                   entered_inputs=[finance.INPUT_LABELS[k] for k in entered])
+                   entered_inputs=[finance.INPUT_LABELS[k] for k in entered],
+                   # Anything typed for the month, notes and one-off hours included; the ledger shows it as begun.
+                   own_entry=own != finance.default_month(month))
         gaps.extend(cost["gaps"])
         if any(c.get("month") == month and c.get("warning") for c in history.get("comparisons", [])):
             warnings.append("Provider difference exceeds the review threshold")

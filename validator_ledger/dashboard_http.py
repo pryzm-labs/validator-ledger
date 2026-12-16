@@ -12,7 +12,7 @@ from pathlib import Path
 import secrets
 import tempfile
 from time import perf_counter
-from urllib.parse import parse_qsl, quote, urlsplit
+from urllib.parse import parse_qsl, quote, unquote_plus, urlsplit
 
 from . import practical_forms
 from .dashboard import Dashboard, locked_directory, shell
@@ -199,7 +199,10 @@ class Handler(BaseHTTPRequestHandler):
                     f"{attachment}; filename*=UTF-8''{quote(name, safe='')}")])
             if url.path == "/compare":
                 # Scenarios is a tab of Your stake; the old address still opens it.
-                location = "/stake?view=scenarios" + ("&" + url.query if url.query else "")
+                # Its own view wins: a view in the old address would open another tab.
+                kept = "&".join(part for part in url.query.split("&")
+                                if part and unquote_plus(part.partition("=")[0]) != "view")
+                location = "/stake?view=scenarios" + ("&" + kept if kept else "")
                 return self.reply(303, headers=[("Location", location)])
             page = app.render(url.path.lstrip("/") or "overview", query)
             check_text(unescape(page).encode())
@@ -224,8 +227,10 @@ class Handler(BaseHTTPRequestHandler):
                      '<a href="/validators">Validators</a></div></section>',
                    theme=theme_attribute(read_theme(self.server.app.home))))
 
-    def rejected(self, fields, message, field, practical_only=False):
-        """Show a rejected submission again on its own page, with what was typed. False when it has no page."""
+    def rejected(self, fields, message, field, practical_only=False, logged=False):
+        """Show a rejected submission again on its own page, with what was typed. False when it has no page.
+
+        logged: this request already wrote its problem-log entry, so a failed redraw adds none."""
         action, app = fields.get("action"), self.server.app
         try:
             if action in SETUP_ACTIONS and not practical_only:
@@ -243,7 +248,8 @@ class Handler(BaseHTTPRequestHandler):
             page = app.render(section, query, error=message, entered=entered, field=field)
             check_text(unescape(page).encode())
         except Exception as exc:
-            self.note("error", 400, exc, action=action)
+            if not logged:
+                self.note("error", 400, exc, action=action)
             return False
         scripts = page_scripts(page)
         self.reply(400, page, scripts=scripts)
@@ -284,9 +290,10 @@ class Handler(BaseHTTPRequestHandler):
                     "Fractional base units", "Invalid currency or decimal amount"}
             message = (str(exc) if str(exc) in safe else
                        "The engine could not verify these inputs. Check the field values and dates, then save again.")
-            if message != str(exc):
+            logged = message != str(exc)
+            if logged:
                 self.note("error", 400, exc, action=self.posted_action)
-            return self.rejected(fields, message, "", practical_only=True) or self.problem(message)
+            return self.rejected(fields, message, "", practical_only=True, logged=logged) or self.problem(message)
         except Exception as exc:
             self.note("error", 500, exc, action=self.posted_action)
             return self.problem("The local operation could not finish. Check the inputs and retry.", 500)

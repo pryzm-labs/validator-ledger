@@ -110,7 +110,7 @@ Each reduction is rounded to the nearest lamport. The remainder is split into UT
 | C | Your direct stake and the pool matching it attracts |
 | D | Whole pools you name, as a separate what-if |
 
-**Summary.** **Your stake → Summary** shows the period effect of your selected stake. The percentage appears only when every month has a full adjustment; otherwise the amount is labelled a minimum.
+**Summary.** **Your stake → Summary** shows the period effect of your selected stake. The percentage appears only when every month has a full adjustment and the recorded total is above zero. Otherwise the amount is labelled a minimum, the sentence says in how many months it is complete, and it names any month without recorded revenue.
 
 ## Kamino positions
 

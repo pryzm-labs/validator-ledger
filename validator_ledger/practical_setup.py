@@ -1,4 +1,7 @@
 """Guided setup for a new validator: the steps, key presence and creating the workspace."""
+import os
+from pathlib import Path
+
 from . import evidence, keys, practical_finance as finance
 from .allocation import last_completed_utc_month
 from .dashboard_html import button, esc, form, input_field as field, page_destination
@@ -76,7 +79,23 @@ def create(app, fields, demo):
     if not directory:
         child(app.home, "validators").mkdir(mode=0o700, exist_ok=True)
         directory = str(app.home / "validators" / "public-example" if demo else default_directory(app.home, vote))
-    root = workspace(directory)
+    # Folders this request makes, innermost first: a refused submission removes them again if still empty.
+    fresh, part = [], Path(directory).expanduser()
+    while part.is_absolute() and part != part.parent and not os.path.lexists(part):
+        fresh.append(part)
+        part = part.parent
+    try:
+        return _create(app, workspace(directory), prepared, demo)
+    except BaseException:
+        for folder in fresh:
+            try:
+                folder.rmdir()
+            except OSError:
+                break
+        raise
+
+
+def _create(app, root, prepared, demo):
     if demo and child(root, "dashboard-profile.json").exists():
         if not read_profile(root).get("public_example"):
             raise InputError("Choose an empty example directory.")

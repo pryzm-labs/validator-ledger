@@ -53,7 +53,7 @@ def frames(exc):
 
 def entry(kind, *, method, page=None, action=None, job=None, status=None, seconds=None, error=None, step=None):
     found = dict(time=datetime.now(timezone.utc).strftime(TIME), kind=kind, method=method)
-    optional = dict(page=page and redact(page), action=action, job=job, status=status,
+    optional = dict(page=page and redact(page), action=action and redact(action)[:64], job=job, status=status,
                     seconds=None if seconds is None else round(seconds, 1), step=step and redact(step)[:300])
     found.update({key: value for key, value in optional.items() if value is not None})
     if error is not None:

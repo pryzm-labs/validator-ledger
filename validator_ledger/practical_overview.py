@@ -24,7 +24,8 @@ def period_cards(rows):
         if amount is not None:
             value = (pnl_amount(amount) if key in PNL_FIELDS else fmt(amount, key)) + " <small>USD</small>"
         coverage = f"{months} of {total_months} months" if 0 < months < total_months else ""
-        # The count goes directly under the USD figure it describes, before any other line.
+        # The count goes directly under the USD figure it describes, before any other line. A partial SOL line
+        # carries its own count with the same label, so the two read alike.
         secondary = [status_label("partial", coverage)] if coverage else []
         if key == "net_usd":
             net, net_months = _known(rows, "net")
@@ -32,7 +33,8 @@ def period_cards(rows):
                 secondary.append("SOL amount unavailable")  # markup, like every entry of this list
             else:
                 sol = fmt(net, "net") + " SOL"
-                secondary.append(sol + (esc(f" · {net_months} of {total_months} months") if net_months < total_months else ""))
+                secondary.append(sol + (" " + status_label("partial", f"{net_months} of {total_months} months")
+                                        if net_months < total_months else ""))
         emphasis = " result" if key == "economic_profit_usd" else ""
         cards.append(f'<div class="metric-card{emphasis}"><span class="metric-label">{label or heading(key)}</span>'
                      f'<strong class="metric-value">{value}</strong>'
@@ -78,6 +80,7 @@ def monthly_profit(rows, recorded):
 
 
 PLOT_HEIGHT = 180
+MIN_MARK = Decimal("1.5")  # The shortest bar or outline drawn, so a tiny figure stays visible. The axis is unchanged.
 
 
 def chart_scale(low, high):
@@ -123,9 +126,13 @@ def chart_points(rows, recorded=None, *, plot_height=PLOT_HEIGHT):
 
     zero = y(0)
 
-    def bar(value):
+    def bar(value, *, keep=False):
         top = y(value)
-        return (min(top, zero), abs(top - zero))
+        start, size = min(top, zero), abs(top - zero)
+        if size < MIN_MARK and (value or keep):
+            # Grow away from zero: down for a loss, up otherwise unless zero is the plot's top edge.
+            start, size = (zero if value < 0 or zero < MIN_MARK else zero - MIN_MARK), MIN_MARK
+        return (start, size)
 
     years = {row["month"][:4] for row in rows}
     months = []
@@ -147,7 +154,7 @@ def chart_points(rows, recorded=None, *, plot_height=PLOT_HEIGHT):
         original = originals.get(month)
         months.append(dict(
             month=month, label=label, title=title,
-            revenue=None if net is None else bar(net),
+            revenue=None if net is None else bar(net, keep=result is None),
             result=None if net is None or result is None else (*bar(result), "loss" if result < 0 else "gain"),
             outline=net is not None and result is None,
             recorded_y=None if original is None else y(original)))
@@ -171,6 +178,14 @@ def monthly_chart(rows, recorded):
     width, height = gutter + slot * len(rows) + 8, top + PLOT_HEIGHT + 30
     wide, narrow = min(Decimal(slot) * 6 / 10, Decimal(44)), min(Decimal(slot) * 3 / 10, Decimal(22))
     marks = []
+    # A label that carries the year is wider than a narrow slot, so its neighbours give up theirs.
+    labels = [month["label"] for month in chart["months"]]
+    if slot < 40:
+        dated = [" " in label for label in labels]
+        labels = [label if dated[i] or not any(dated[max(i - 1, 0):i + 2]) else "" for i, label in enumerate(labels)]
+    # The blank-month mark sits above zero, or below it when zero is the plot's top edge.
+    blank_y = top + chart["zero_y"] + (-5 if chart["zero_y"] >= 14 else 14)
+    blank_text = ("no estimate" if estimated else "no price") if slot >= 50 else "\u2013"
     value = chart["axis_low"]
     while value <= chart["axis_high"]:
         line_y = top + (chart["axis_high"] - value) * PLOT_HEIGHT / (chart["axis_high"] - chart["axis_low"])
@@ -188,10 +203,8 @@ def monthly_chart(rows, recorded):
             group += (f'<rect class="{"chart-outline" if month["outline"] else "chart-revenue"}" x="{_n(centre - wide / 2)}" '
                       f'y="{_n(top + bar_y)}" width="{_n(wide)}" height="{_n(bar_height)}" rx="2"/>')
         else:
-            group += (f'<text aria-hidden="true" class="chart-label" x="{_n(centre)}" y="{_n(top + chart["zero_y"] - 5)}" '
-                      f'text-anchor="middle">{"no estimate" if estimated else "no price"}</text>' if slot >= 50 else
-                      f'<text aria-hidden="true" class="chart-label" x="{_n(centre)}" y="{_n(top + chart["zero_y"] - 5)}" '
-                      'text-anchor="middle">\u2013</text>')
+            group += (f'<text aria-hidden="true" class="chart-label" x="{_n(centre)}" y="{_n(blank_y)}" '
+                      f'text-anchor="middle">{blank_text}</text>')
         if month["result"]:
             bar_y, bar_height, kind = month["result"]
             group += (f'<rect class="chart-{kind}" x="{_n(centre - narrow / 2)}" y="{_n(top + bar_y)}" '
@@ -200,8 +213,10 @@ def monthly_chart(rows, recorded):
             tick_y = _n(top + month["recorded_y"])
             group += (f'<line class="chart-recorded" x1="{_n(centre - wide / 2 - 3)}" y1="{tick_y}" '
                       f'x2="{_n(centre + wide / 2 + 3)}" y2="{tick_y}"/>')
-        group += (f'<text aria-hidden="true" class="chart-label" x="{_n(centre)}" y="{top + PLOT_HEIGHT + 18}" text-anchor="middle">'
-                  f'{esc(month["label"])}</text></a>')
+        if labels[index]:
+            group += (f'<text aria-hidden="true" class="chart-label" x="{_n(centre)}" y="{top + PLOT_HEIGHT + 18}" '
+                      f'text-anchor="middle">{esc(labels[index])}</text>')
+        group += "</a>"
         marks.append(group)
     first, last = rows[0]["month"], rows[-1]["month"]
     span = (f"{month_name[int(first[5:])]} to {_month_text(last)}" if first[:4] == last[:4]
@@ -223,12 +238,17 @@ def monthly_chart(rows, recorded):
                  anchor="monthly-chart")
 
 
+def spoken_list(items):
+    """Words joined as a sentence would: "A", "A and B", "A, B and C"."""
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
+
+
 def month_names(months):
     """Up to three months by name, sharing the year where they can: "March, April and June 2026"."""
     shown, extra = list(months[:3]), len(months) - 3
     same_year = len({month[:4] for month in shown}) == 1
     names = [month_name[int(month[5:])] if same_year else _month_text(month) for month in shown]
-    text = names[0] if len(names) == 1 else ", ".join(names[:-1]) + (", " if extra > 0 else " and ") + names[-1]
+    text = ", ".join(names) if extra > 0 else spoken_list(names)
     if same_year:
         text += " " + shown[0][:4]
     return text + (f" and {extra} more" if extra > 0 else "")
@@ -245,6 +265,12 @@ def month_items(profile, recorded):
     if unfetched:
         items.append(("Action", f"Revenue has not been fetched for {month_names(unfetched)}.", "Fetch new data",
                       "/settings#retrieval"))
+    # Fetched, yet with no revenue figure at all: the period cards count one month fewer.
+    blank = [row["month"] for row in recorded if row["net"] is None]
+    if blank:
+        has, it = ("has", "it") if len(blank) == 1 else ("have", "them")
+        items.append(("Action", f"{month_names(blank)} {has} no revenue records, so the period totals leave {it} out.",
+                      "Fetch new data", "/settings#retrieval"))
     empty = [row["month"] for row in recorded if month_status(row)[0] == "Not started"]
     if empty:
         items.append(("Action", f"{month_names(empty)} {'has' if len(empty) == 1 else 'have'} no costs or time entered.",
@@ -261,7 +287,7 @@ def month_items(profile, recorded):
         if len(partial) == 1:
             # Lower case reads as a sentence; an initialism such as RPC keeps its capitals.
             words = [item if item[:2].isupper() else item[0].lower() + item[1:] for item in partial[0][1]]
-            sentence = f"{month_names(names)} is missing {', '.join(words)}."
+            sentence = f"{month_names(names)} is missing {spoken_list(words)}."
         else:
             sentence = f"{len(partial)} months are missing inputs: {month_names(names)}."
         items.append(("Action", sentence, "Open " + _month_text(names[0]), monthly_url(names[0])))

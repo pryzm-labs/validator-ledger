@@ -81,7 +81,7 @@ def test_period_cards_count_each_figure_on_its_own():
             dict(net=90 * 10**9, net_usd=D(7200), operating_surplus_usd=D(6200), economic_profit_usd=None),
             dict(net=None, net_usd=D(10800), operating_surplus_usd=None, economic_profit_usd=None)]
     cards = po.period_cards(rows)
-    assert card(cards, "Net protocol revenue") == "Net protocol revenue 27,000.00 USD 180.00 SOL · 2 of 3 months"
+    assert card(cards, "Net protocol revenue") == "Net protocol revenue 27,000.00 USD 180.00 SOL Partial 2 of 3 months"
     assert card(cards, "Operating PnL") == "Operating PnL +14,200.00 USD Partial 2 of 3 months"
     assert card(cards, "PnL after operator time") == "PnL after operator time +7,500.00 USD Partial 1 of 3 months"
 
@@ -342,12 +342,43 @@ def test_unfinished_wallet_checks_are_a_note_and_not_counted(tmp_path, monkeypat
         assert attention_list(page) == [("Note", "2 wallets’ history checks have not finished.", "Fetch new data",
                                          "/settings#retrieval")]
         assert "<h2>Needs attention</h2>" in page
-        # The stake-adjusted view blanks figures for its own reasons; that must not raise actions.
-        show_without_stake(web)
-        assert attention_list(web.get("/overview").decode()) == attention_list(page)
         # A public example's fetches skip wallet history, so the note could never clear.
         write_profile(root, dict(read_profile(root), public_example=True))
         assert attention_list(web.get("/overview").decode()) == []
+
+
+def month_cells(page, month):
+    """The cells after the month heading in Monthly results."""
+    results = page.split('id="monthly-results"')[1]
+    row = re.search(r'aria-label="Edit inputs for %s">.*?</tr>' % month, results, re.S).group(0)
+    return re.findall(r"<td>(.*?)</td>", row, re.S)
+
+
+def test_figures_the_stake_adjusted_view_blanks_raise_no_actions(tmp_path, monkeypatch):
+    from tests.public_accounts import WALLET
+    from tests.test_dashboard import HISTORICAL_REVIEW, post_and_finish
+    from validator_ledger import practical_directed_history
+    with local_server(tmp_path / "home") as web:
+        ledger.build(web, tmp_path / "ledger")
+        for month in ledger.MONTHS:
+            web.post("/monthly?month=" + month, "p-month", ENTERED)
+        post_and_finish(web, "/stake?view=wallets", "p-wallet", dict(address=WALLET, label="Synthetic wallet",
+                        start_date="2025-01-01", ownership_declaration="Synthetic inclusion for arithmetic only"))
+        # Stake is recorded for February's epoch only, so March and April have no stake-adjusted figure.
+        web.post(HISTORICAL_REVIEW, "p-stake", dict(period="800", pools="Vault=25000", validator_active="100000",
+                 direct_active="20000", personal_active="20000", bonus_active="4000", notes="Synthetic February stake"))
+        web.post("/stake?view=scenarios", "p-pools", {"pools": "Vault"})
+        web.post("/overview", "p-setup-done")
+        monkeypatch.setattr(practical_directed_history, "saved_wallet_history", lambda *args, **kwargs: [])
+        page = web.get("/overview").decode()
+        note = [("Note", "1 wallet’s history check has not finished.", "Fetch new data", "/settings#retrieval")]
+        assert attention_list(page) == note and "Unavailable" not in month_cells(page, "2025-03")[2]
+        show_without_stake(web)
+        adjusted = web.get("/overview").decode()
+        # Epoch 801 earns 90 SOL at 80 USD: the recorded 7,200 stays, and the estimated net is blank.
+        recorded_net, estimated_net = month_cells(adjusted, "2025-03")[2:4]
+        assert recorded_net == "7,200.00" and 'aria-label="Unavailable">—</span>' in estimated_net
+        assert attention_list(adjusted) == note
 
 
 def test_the_list_is_absent_when_there_is_nothing_to_do(complete):
@@ -436,12 +467,15 @@ def test_setup_shows_the_wallet_note_with_dismiss(partial):
 
 def test_the_month_count_sits_with_the_figure_it_describes():
     # USD known for two months, SOL for all three: the count belongs to the USD figure, above the SOL line.
+    # Each partial line carries the same label, so the USD and SOL counts read alike.
     rows = [row("2025-02", 9000, 7500), row("2025-03", None, None), row("2025-04", 10800, 4350)]
     cards = po().period_cards(rows)
     assert card(cards, "Net protocol revenue") == "Net protocol revenue 19,800.00 USD Partial 2 of 3 months 270.00 SOL"
     rows[2] = row("2025-04", None, None, net=None)
     assert card(po().period_cards(rows), "Net protocol revenue") == (
-        "Net protocol revenue 9,000.00 USD Partial 1 of 3 months 180.00 SOL · 2 of 3 months")
+        "Net protocol revenue 9,000.00 USD Partial 1 of 3 months 180.00 SOL Partial 2 of 3 months")
+    net_card = po().period_cards(rows).split('<div class="metric-card')[1]
+    assert net_card.count('<span class="status status-partial">Partial</span>') == 2
 
 
 def test_a_percentage_fee_blocked_only_by_the_price_is_not_a_missing_input():
@@ -453,3 +487,65 @@ def test_a_percentage_fee_blocked_only_by_the_price_is_not_a_missing_input():
     # Other gaps in the same month are still named.
     rows[1] = ledger_row("2025-03", net_usd=None, pnl=None, missing=("management_usd", "testnet_usd"))
     assert po().month_items(PERIOD, rows)[0][1] == "March 2025 is missing testnet."
+
+
+def chart_labels(chart):
+    """Each month's axis label in order, or None where the label is left out."""
+    groups = re.findall(r'<a href="/monthly.*?</a>', chart, re.S)
+    return [(lambda m: m and html.unescape(m.group(1)))(re.search(r'y="208"[^>]*>([^<]*)</text>', g)) for g in groups]
+
+
+def test_no_price_label_stays_inside_the_plot_when_every_value_is_a_loss():
+    chart = po().monthly_chart([row("2025-02", -300, -900), row("2025-03", None, None)], None)
+    # Axis -1,000 to 0: zero is the plot's top edge at y 10. The label's baseline needs a line of 12 px below it.
+    label_y = D(re.search(r'y="([\d.]+)"[^>]*>no price</text>', chart).group(1))
+    assert 10 + 12 <= label_y <= 10 + 180
+    # With zero lower down, the label keeps its place just above the zero line: 9,000 on 0 to 10,000 puts zero at 190.
+    chart = po().monthly_chart([row("2025-02", 9000, 2625), row("2025-03", None, None)], None)
+    assert re.search(r'y="185"[^>]*>no price</text>', chart)
+
+
+def test_tiny_bars_and_empty_outlines_stay_visible():
+    # -20,000 to 60,000 on 180: a 10 USD loss is 0.0225 high, and zero revenue with no costs is an empty outline.
+    chart = po().chart_points([row("2025-02", 58000, -10), row("2025-03", 0, None)])
+    assert (chart["axis_low"], chart["axis_high"], chart["zero_y"]) == (-20000, 60000, 135)
+    feb, mar = chart["months"]
+    assert feb["result"] == (135, D("1.5"), "loss")
+    assert feb["revenue"] == (D("4.5"), D("130.5"))
+    assert mar["outline"] and mar["revenue"] == (D("133.5"), D("1.5"))
+    # Zero at the top edge: the outline hangs below it rather than leaving the plot.
+    chart = po().chart_points([row("2025-02", -300, -900), row("2025-03", 0, None)])
+    assert chart["zero_y"] == 0 and chart["months"][1]["revenue"] == (0, D("1.5"))
+
+
+def test_missing_inputs_are_named_as_a_sentence():
+    rows = [ledger_row("2025-03", pnl=None, labor=None, missing=("testnet_usd", "other_usd"))]
+    assert po().month_items(dict(start_month="2025-03", end_month="2025-03"), rows) == [
+        ("Action", "March 2025 is missing testnet, other expenses and operator time.", "Open March 2025",
+         "/monthly?month=2025-03#month-2025-03")]
+
+
+def test_narrow_slots_leave_room_around_year_labels():
+    months = [f"{2023 + i // 12}-{i % 12 + 1:02d}" for i in range(30)]
+    labels = chart_labels(po().monthly_chart([row(m, 1000 + i, 100) for i, m in enumerate(months)], None))
+    # 30 months get the narrowest 28 px slot: the months beside each year label give up theirs.
+    assert [labels[i] for i in (0, 12, 24)] == ["Jan 23", "Jan 24", "Jan 25"]
+    assert [labels[i] for i in (1, 11, 13, 23, 25)] == [None] * 5
+    assert labels[2] == "Mar" and labels[10] == "Nov"
+    # Wide slots keep every label.
+    wide = [row(m, 100, 10) for m in ("2025-11", "2025-12", "2026-01", "2026-02")]
+    assert chart_labels(po().monthly_chart(wide, None)) == ["Nov 25", "Dec", "Jan 26", "Feb"]
+
+
+def test_a_long_chart_fits_the_printed_page():
+    from tests.test_visual_system import css
+    printed = " ".join(re.findall(r"@media print\s*\{((?:[^{}]*\{[^{}]*\})*[^{}]*)\}", css()))
+    rule = re.search(r"\.monthly-chart\s*\{([^}]*)\}", printed)
+    assert rule and re.search(r"max-width:\s*100%", rule.group(1)) and re.search(r"height:\s*auto", rule.group(1))
+
+
+def test_a_fetched_month_without_revenue_is_listed():
+    rows = [ledger_row("2025-02"), ledger_row("2025-03", net=None, net_usd=None, pnl=None), ledger_row("2025-04")]
+    assert po().month_items(PERIOD, rows) == [
+        ("Action", "March 2025 has no revenue records, so the period totals leave it out.", "Fetch new data",
+         "/settings#retrieval")]

@@ -6,7 +6,9 @@
 
   // What every form on the page would submit, as it was when the page loaded.
   const forms = Array.from(document.querySelectorAll('form[method="post"]'));
-  const filled = (form) => new URLSearchParams(new FormData(form)).toString();
+  // A chosen file counts by its name: FormData would show every file as "[object File]".
+  const filled = (form) => JSON.stringify([...new FormData(form)].map(([name, value]) =>
+    [name, typeof value === "string" ? value : value.name]));
   const loaded = forms.map(filled);
   // A page showing a rejected save holds typed values from the start, and has no address of its own to reload.
   // A save in place replaces the forms, so the ones on the page now are asked too (month-picker.js answers for them).
@@ -34,6 +36,8 @@
       if (status.state !== "Running") {
         const url = new URL(panel.dataset.page || location.href, location.href);
         url.searchParams.set("retrieval", job);
+        // The reload returns to the section the operator was reading.
+        url.hash = location.hash;
         if (unsaved()) {
           // Keep what was typed: enable the forms that were waiting and offer the reload.
           for (const group of document.querySelectorAll("fieldset.waiting, button.waiting")) {

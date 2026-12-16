@@ -12,7 +12,7 @@ from threading import RLock
 from . import dashboard_problems as problems
 from .dashboard_problems import problems_summary
 from .dashboard_appearance import chosen_theme, read_theme, save_theme, theme_attribute
-from .dashboard_html import (BRANDMARK, PAGE_SWAP_SCRIPT, TAB_BOOKMARKS_SCRIPT, TABLE_TOOLS_SCRIPT, esc, form_rejected, form_revision, form_stamper, form_token,
+from .dashboard_html import (BRANDMARK, MONTH_PICKER_SCRIPT, PAGE_SWAP_SCRIPT, TAB_BOOKMARKS_SCRIPT, TABLE_TOOLS_SCRIPT, esc, form_rejected, form_revision, form_stamper, form_token,
                              form_waiting, page_destination, reveal)
 from .dashboard_profile import (InputError, OtherWorkspace, PROFILE_FILE, new_profile, read_profile, save_json,
                                 workspace, write_profile)
@@ -30,6 +30,7 @@ TITLES = {key: title for _, links in GROUPS for key, title in links}
 NOTICES = {"saved": "Changes saved.",
            "opened": "Workspace opened.",
            "unusable": "That validator's folder can't be opened. The reason is shown below.",
+           "unlisted": "That validator is no longer in the list. Choose one below or add it again.",
            "forgotten": "Removed from the list. Its data is unchanged.",
            "appearance": "Appearance saved."}
 # Confirmations fade as toasts; a failure or a next step to act on stays on the page.
@@ -79,8 +80,10 @@ def shell(section, profile, body, notice="", *, error=False, toast=True, page_ti
         href, label = parent_page
         parent = f'<a class="parent-page" href="{esc(href)}">Back to {esc(label)}</a>'
     feedback = ('notice', 'alert') if error else ('toast' if toast else 'retrieval-result', 'status')
+    # A chosen mode pins the browser's own controls to it; System lets them follow the computer.
+    scheme = next((mode for mode in ("light", "dark") if f'data-theme="{mode}"' in theme), "light dark")
     return (f'<!doctype html><html lang="en"{theme}><head><meta charset="utf-8"><meta name="viewport" '
-            'content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark">'
+            f'content="width=device-width, initial-scale=1"><meta name="color-scheme" content="{scheme}">'
             f'<title>{esc(title)} · Validator Ledger</title>'
             '<link rel="icon" href="/logo.svg" type="image/svg+xml">'
             '<link rel="preload" href="/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>'
@@ -240,6 +243,9 @@ class Dashboard:
                     body = report_navigation(query) + body + PAGE_SWAP_SCRIPT
             if " data-table-note " in body or " data-auto-submit>" in body:
                 body += TABLE_TOOLS_SCRIPT
+            # Any page with a form asks before leaving it with unsaved edits.
+            if '<form method="post"' in body and MONTH_PICKER_SCRIPT not in body:
+                body += MONTH_PICKER_SCRIPT
             rail = validator_switcher(entries(self.home, self.root), section, busy=running) if p else ""
             return shell(section, p, body, error or NOTICES.get(query.get("done"), ""),
                          error=bool(error), toast=query.get("done") in TOASTS, page_title=page_title, parent_page=parent_page, switcher=rail,
@@ -292,6 +298,9 @@ class Dashboard:
             if action == "switch":
                 try:
                     target = directory_for(self.home, fields.get("id", ""))
+                except InputError:
+                    return "/validators?done=unlisted"      # no row to show a reason on
+                try:
                     if not target.is_dir():
                         raise InputError("Folder not found")
                     self.activate(workspace(str(target)))

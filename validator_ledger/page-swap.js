@@ -4,6 +4,13 @@
   const still = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
   const loaded = new Set([...document.scripts].map(script => script.getAttribute("src")).filter(Boolean));
   let busy = false;
+  // A refused ordinary post is shown at /action, an address that only answers a post. That page keeps its own
+  // history entry, and its links load the ordinary way, so Back never asks the server for /action.
+  const answer = () => location.pathname === "/action";
+  // month-picker.js tracks unsaved edits on pages with forms; true means go ahead.
+  const discard = (message, except) => window.ledgerDiscard ? window.ledgerDiscard(message, except) : true;
+  // month-picker.js leaves in-place links to this script, which asks before it swaps.
+  window.ledgerSwaps = true;
 
   // Scripts parsed from a fetched page never run; start the ones this page has not run yet.
   function startScripts(region) {
@@ -168,11 +175,15 @@
     if (!form.matches("form[data-swap]") || event.defaultPrevented) return;
     if (busy) {
       event.preventDefault();
+      window.ledgerNotSending?.();
       return;
     }
     event.preventDefault();
     // Showing the answer replaces every form on the page; edits typed into another one are asked about first.
-    if (window.ledgerUnsaved?.(form) && !window.confirm("Discard unsaved changes in the other form?")) return;
+    if (!discard("Discard unsaved changes in the other form?", form)) {
+      window.ledgerNotSending?.();
+      return;
+    }
     busy = true;
     try {
       await save(form, event.submitter);
@@ -187,9 +198,14 @@
   document.addEventListener("click", event => {
     const link = event.target.closest("a[data-swap]");
     if (!link || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey ||
-        event.altKey || new URL(link.href, location.href).origin !== location.origin) return;
+        event.altKey || answer() || new URL(link.href, location.href).origin !== location.origin) return;
     // A link to the view already shown (the open month's own name) only jumps within the page.
     if (place(link.href) === shown) return;
+    // Asked before anything is fetched, so Cancel keeps this view and its edits.
+    if (!discard("Discard unsaved changes?")) {
+      event.preventDefault();
+      return;
+    }
     event.preventDefault();
     go(link.href, link.dataset.swap, true);
   });
@@ -200,10 +216,10 @@
     return url.pathname + url.search;
   }
   let shown = place(location.href);
-  history.replaceState({ swap: document.querySelector("[data-swap]")?.dataset.swap }, "");
+  if (!answer()) history.replaceState({ swap: document.querySelector("[data-swap]")?.dataset.swap }, "");
   window.addEventListener("popstate", event => {
     if (place(location.href) === shown) return;
-    if (window.ledgerUnsaved?.() && !window.confirm("Discard unsaved changes?")) {
+    if (!discard("Discard unsaved changes?")) {
       // Stay on the view that holds the edits.
       history.pushState({ swap: event.state?.swap }, "", shown);
       return;

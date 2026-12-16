@@ -160,7 +160,9 @@ def read_recurring(root):
             raise ValueError
         return recurring_values(stored["values"])
     except (InputError, ValueError):
-        raise InputError("The recurring values file monthly-recurring.json cannot be read.") from None
+        raise InputError("The recurring values file monthly-recurring.json cannot be read. Rename or remove it to "
+                         "start the recurring values again. It is in the validator's folder, shown in Settings "
+                         "under Local workspace.") from None
 
 
 def save_recurring(root, fields):
@@ -213,8 +215,10 @@ def settle_time(fields, recurring):
     # The editor of a month that follows the recurring time echoes the block it showed. Time left as shown was
     # not entered, even when the recurring time has changed since the page was opened.
     shown = fields.pop("time_shown", "")
-    complete = all(key in fields for key in RECURRING_LABOR)
-    untouched = complete and (same_time(fields, recurring) or shown != "" and shown == time_echo(fields))
+    complete = all(isinstance(fields.get(key), str) for key in RECURRING_LABOR)
+    # Compare what the time means: a cleared schedule field is the usual schedule, as it is when saved.
+    meant = {key: fields[key].strip() or DEFAULTS.get(key, "") for key in RECURRING_LABOR} if complete else {}
+    untouched = complete and (same_time(meant, recurring) or shown != "" and shown == time_echo(meant))
     if recurring and own_time(recurring) and (again or untouched):
         fields.update({key: DEFAULTS.get(key, "") for key in RECURRING_LABOR})
     return fields

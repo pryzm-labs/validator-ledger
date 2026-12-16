@@ -17,20 +17,26 @@ BUSY_LINE = "Switching and adding validators are available when the current fetc
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
 
-def read_list(home):
+def _stored_rows(home):
     try:
         rows = json.loads(child(home, LIST_FILE).read_text(encoding="utf-8"))["validators"]
     except (OSError, ValueError, KeyError, TypeError):
         return []
-    if not isinstance(rows, list) or not all(
-            isinstance(row, dict) and isinstance(row.get("id"), str) and isinstance(row.get("directory"), str)
-            for row in rows):
-        return []
-    return [dict(id=row["id"], directory=row["directory"]) for row in rows]
+    return rows if isinstance(rows, list) else []
+
+
+def _readable(row):
+    return isinstance(row, dict) and isinstance(row.get("id"), str) and isinstance(row.get("directory"), str)
+
+
+def read_list(home):
+    """The readable rows; a damaged row is skipped so the others still open."""
+    return [dict(id=row["id"], directory=row["directory"]) for row in _stored_rows(home) if _readable(row)]
 
 
 def _save(home, rows):
-    save_json(child(home, LIST_FILE), dict(version=1, validators=rows))
+    kept = [row for row in _stored_rows(home) if not _readable(row)]     # never drop a damaged row unseen
+    save_json(child(home, LIST_FILE), dict(version=1, validators=rows + kept))
 
 
 def same_folder(first, second):

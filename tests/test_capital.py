@@ -91,6 +91,21 @@ def test_capital_control_and_counterfactual(tmp_path):
         assert "capital_performance" not in json.loads(web.get("/download?kind=capital"))
 
 
+def test_the_kamino_section_shows_only_in_the_recorded_view(tmp_path):
+    from tests.test_dashboard import show_without_stake
+    with local_server(tmp_path / "home") as web:
+        demo(web, tmp_path / "synthetic")
+        section = b"<summary>Validator return with Kamino"
+        assert section in web.get("/monthly")
+        # The Kamino comparison is drawn from recorded results, so the stake-adjusted view leaves it out.
+        show_without_stake(web)
+        adjusted = web.get("/monthly")
+        assert b"Showing results without your stake and matching." in adjusted
+        assert section not in adjusted
+        show_without_stake(web, False)
+        assert section in web.get("/monthly")
+
+
 def test_kamino_section_values_every_month_and_history_skips_the_statement(tmp_path):
     with local_server(tmp_path / "home") as web:
         synthetic_example(web, tmp_path / "synthetic", last_month="2025-03")

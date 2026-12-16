@@ -7,7 +7,7 @@ from urllib.parse import urlencode
 from . import practical_capital as capital
 from . import practical_statement as model
 from .allocation import month_start, next_month, utc
-from .dashboard_html import (button, grid, esc, form, form_rejected, input_field as field, page_destination, section_links, sol_amount, sol_text,
+from .dashboard_html import (_exact_sol, button, grid, esc, form, form_rejected, input_field as field, page_destination, section_links, sol_amount, sol_text,
                              select_field as select)
 from .dashboard_profile import InputError
 from .practical_dashboard import panel, pnl_amount, table
@@ -26,9 +26,9 @@ JPOOL_RANGE_WINDOW = 16
 
 def signed_sol(n, *, exact=False):
     """A signed SOL amount, coloured by sign. Rounded for the screen; exact=True keeps every digit, for print."""
-    if exact or n is None:
-        return pnl_amount(n, places=9, trim=True)
-    text = sol_amount(n, signed=True)
+    if n is None:
+        return pnl_amount(n)
+    text = esc(_exact_sol(n, True)) if exact else sol_amount(n, signed=True)
     return f'<span class="pnl-{"gain" if n > 0 else "loss"}">{text}</span>' if n else text
 
 
