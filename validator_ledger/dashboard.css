@@ -332,6 +332,9 @@ td a { overflow-wrap: break-word }
   box-shadow: 0 4px 12px var(--shadow) }
 .estimate-switch { display: inline-flex; gap: .75rem; align-items: center; text-align: left; margin: 0 0 .45rem;
   background: var(--surface); color: var(--accent); border-color: var(--border-strong) }
+/* A separate setting under a form's own button, set apart so it doesn't read as part of that form. */
+.panel-setting { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--border) }
+.panel-setting .estimate-switch { margin: 0 }
 .estimate-switch:hover { background: var(--surface-sunk); color: var(--accent) }
 .estimate-switch span { padding: .08rem .4rem; border-radius: var(--radius); background: var(--surface-sunk) }
 .estimate-switch[aria-checked=true] span { background: var(--accent); color: var(--on-accent) }

@@ -161,7 +161,7 @@ def test_one_page_lists_every_month_with_its_status_and_result(tmp_path):
         assert page.count('<tr id="month-') == 3 and '"p-month"' not in page
         assert cells(page, "2025-02")[:3] == ["February 2025", "Missing not started", "—"]
         assert 'href="/monthly?month=2025-02#month-2025-02"' in page
-        for title in ("Expense breakdown", "Earned revenue", "Import or export monthly inputs"):
+        for title in ("Expense breakdown", "Earned revenue"):
             assert "<summary>" + title in page
         web.post("/monthly?month=2025-02", "p-month", dict(mainnet_usd="1000", testnet_usd="200", rpc_software_usd="0",
                  other_usd="50", management_estimate_pct="20", workload_basis="weekly", weekly_hours="10"))
@@ -191,7 +191,7 @@ def test_a_month_opens_in_the_table_and_saving_returns_to_it(tmp_path):
         assert location == "/monthly?month=2025-03&saved=2025-03#month-2025-03"
         saved = web.get("/monthly?month=2025-03&saved=2025-03").decode()
         assert "March 2025 saved." in saved and filled(saved, "p-month")["mainnet_usd"] == "30"
-        assert {r["month"]: r["mainnet_usd"] for r in exported(web, "inputs")} == {"2025-03": "30"}
+        assert {m: r["mainnet_usd"] for m, r in finance.read_months(tmp_path / "ledger").items()} == {"2025-03": "30"}
         assert web.request("GET", "/monthly?month=2026-01")[0] == 409
 
 
@@ -229,10 +229,6 @@ def test_recurring_values_are_entered_once_and_summarised(tmp_path):
         assert cells(page, "period")[3:] == ["27,000.00", "9,650.00", "+17,350.00", "9,250.00", "+8,100.00"]
         breakdown = page.split('<details id="expenses">')[1].split("</details>")[0]
         assert breakdown.count("Recurring") >= 4 and "Invoice amount" in breakdown
-
-        before = web.get("/download?kind=monthly")
-        web.post("/monthly", "p-inputs", uploads=[("csv", "monthly.csv", web.get("/download?kind=inputs"))])
-        assert web.get("/download?kind=monthly") == before
 
         web.post("/monthly?edit=recurring", "p-recurring", dict.fromkeys(finance.RECURRING_FIELDS, ""))
         assert finance.read_recurring(root) == {} and "Enter what is the same most months." in web.get("/monthly").decode()
@@ -340,15 +336,23 @@ def test_an_unreadable_recurring_file_says_how_to_recover(tmp_path):
         assert web.request("GET", "/settings")[0] == 200
 
 
-def test_the_inputs_export_says_it_holds_only_months_own_entries(tmp_path):
+def test_monthly_inputs_are_entered_only_on_the_page(tmp_path):
     with local_server(tmp_path / "home") as web:
         root = tmp_path / "ledger"
         build(web, root)
-        finance.save_recurring(root, RECURRING)
-        section = web.get("/monthly").decode().split('id="import"')[1].split("</details>")[0]
-        assert "Export monthly inputs CSV" in section
-        assert "only what each month has entered itself" in section and "recurring values are not included" in section
-        assert web.get("/download?kind=inputs").decode().count("\n") == 1        # the header row alone, as before
+        page = web.get("/monthly").decode()
+        for gone in ('id="import"', "Monthly CSV", "kind=inputs", '"p-inputs"'):
+            assert gone not in page, gone
+        status, body = web.request("GET", "/download?kind=inputs")[:2]
+        assert status != 200 and b"Calendar month" not in body and b"mainnet_usd" not in body
+        # The old import action is refused even with a valid token taken from a form on the page.
+        fields = dict(Forms(web.get("/monthly?month=2025-02")).actions["p-month"], action="p-inputs",
+                      month="2025-02", mainnet_usd="7")
+        status, _ = web.request("POST", "/action", urlencode(fields),
+                                {"Content-Type": "application/x-www-form-urlencoded",
+                                 "Origin": "http://127.0.0.1:" + str(web.server.server_port)})
+        assert status == 400
+        assert finance.read_months(root) == {}
 
 
 def test_a_month_with_only_notes_or_one_off_hours_reads_in_progress(tmp_path):
@@ -408,8 +412,6 @@ def test_a_rejected_save_returns_to_its_form_with_what_was_typed(tmp_path):
         assert status == 400 and b"changed elsewhere" in body and b'name="testnet_usd" type="text" value="77"' in body
         assert finance.read_recurring(root)["other_usd"] == "9" and finance.read_recurring(root)["testnet_usd"] != "77"
 
-        page = web.post("/monthly", "p-inputs", uploads=[("csv", "monthly.csv", b"month\n2025-02\n")], expected=400).decode()
-        assert '<details id="import" open>' in page and "at least one editable column" in page
 
 
 def test_the_page_stays_editable_while_a_job_runs(tmp_path):

@@ -84,8 +84,6 @@ def download(root, profile, query):
     kind, mode = query.get("kind"), query.get("mode", "A")
     if mode not in model.MODES:
         raise InputError("Choose a supported reporting view.")
-    if kind == "inputs":
-        return "private-monthly-inputs.csv", "text/csv; charset=utf-8", finance.export_months(root).encode()
     history = model.revenue(root, profile)
     if kind == "evidence":
         return "private-revenue-evidence.json", "application/json", json_bytes(history)

@@ -1,5 +1,3 @@
-import csv
-import io
 import json
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
@@ -30,12 +28,8 @@ def test_invoice_management_workload_and_four_break_even_controls():
             out["economic_profit_usd"]) == (3000, 16, 1200, 1800)
     assert (out["hourly_rate_usd"], out["break_even_hours_month"], out["break_even_hours_week"],
             out["break_even_annual_usd"]) == (75, 40, 10, 375000)
-    # 2h each of 48 working weeks / 12 plus 4 additional hours = 12. Compare both loads at all salaries.
-    results = {(r["workload_basis"], r["compensation_basis"]): r["economic_profit_usd"]
-               for r in out["sensitivity"]}
-    assert results == {("monthly", "conservative"): 2200, ("monthly", "central"): 1800,
-                       ("monthly", "upper"): 1400, ("weekly", "conservative"): 2400,
-                       ("weekly", "central"): 2100, ("weekly", "upper"): 1800}
+    # Only the selected workload and salary are valued; there is no fixed-salary comparison.
+    assert "sensitivity" not in out
 
 
 def test_rate_and_workload_selected_independently():
@@ -107,29 +101,22 @@ def test_break_even_zero_inputs_preexisting_loss_and_missing_workload():
     assert out["break_even_hours_month"] == out["break_even_annual_usd"] == 0
 
 
-def test_atomic_month_edits_csv_merge_roundtrip_and_private_references(tmp_path):
+def test_atomic_month_edits_merge_and_keep_private_references(tmp_path):
     root = tmp_path / "synthetic"
     finance.save_month(root, entered(evidence="invoice-Feb.pdf", notes="=sum(A:B)",
                                      responsibilities="Monitor announcements, upgrade clients\nRespond to incidents",
                                      labor_evidence="'worklog.txt"))
     finance.save_month(root, {"month": "2025-02", "mainnet_usd": "501.25"})
-    assert finance.import_months(root, "month,other_usd\n2025-02,0\n2025-03,18\n") == 2
+    finance.save_month(root, {"month": "2025-02", "other_usd": "0"})
     saved = finance.read_months(root)
-    assert set(saved) == {"2025-02", "2025-03"}
+    assert set(saved) == {"2025-02"}
     assert (saved["2025-02"]["mainnet_usd"], saved["2025-02"]["evidence"]) == ("501.25", "invoice-Feb.pdf")
+    assert saved["2025-02"]["notes"] == "=sum(A:B)" and saved["2025-02"]["labor_evidence"] == "'worklog.txt"
     assert finance.calculate_month(saved["2025-02"], "3900")["known_expenses_usd"] == Decimal("891.25")
-    exported = finance.export_months(root)
-    first = next(csv.DictReader(io.StringIO(exported)))
-    assert first["notes"] == "'=sum(A:B)" and first["labor_evidence"] == "''worklog.txt"
-    other = tmp_path / "another"
-    finance.import_months(other, exported)
-    assert finance.read_months(other) == saved
     assert root.stat().st_mode & 0o077 == (root / finance.FILENAME).stat().st_mode & 0o077 == 0
-    for batch in ("month,other_usd\n2025-02,99\n2025-04,-5", "month,other_usd\n2025-02,9\n2025-02,3",
-                  "month,other_usd,other_usd\n2025-02,5,6", "month,other_usd\n2025-02,5,6"):
-        with pytest.raises(ValueError):
-            finance.import_months(root, batch)
-        assert finance.read_months(root) == saved
+    with pytest.raises(ValueError):
+        finance.save_month(root, {"month": "2025-02", "other_usd": "-5"})
+    assert finance.read_months(root) == saved
 
 
 def test_partial_concurrent_edits_preserve_unrelated_values(tmp_path):
@@ -160,17 +147,6 @@ def test_dated_foreign_invoice_replaces_total_and_preserves_originals(tmp_path):
     second = revised["conversion_receipts"]["management_usd"]
     assert revised["management_usd"] == "99.00" and len(list(archive.iterdir())) == 2
     assert second["sha256"] != first["sha256"]
-    other = tmp_path / "independent"
-    finance.import_months(other, finance.export_months(root))
-    assert finance.read_months(other)["2025-02"] == revised
-    assert (other / finance.FX_DIRECTORY / second["sha256"]).read_bytes() == (archive / second["sha256"]).read_bytes()
-    edited = io.StringIO(newline="")
-    original = next(csv.DictReader(io.StringIO(finance.export_months(other))))
-    writer = csv.DictWriter(edited, list(original))
-    writer.writeheader()
-    writer.writerow(dict(original, management_usd="96"))
-    finance.import_months(other, edited.getvalue())
-    assert finance.conversion_receipts(finance.read_months(other)["2025-02"]) == {}
     assert finance.save_month(root, {"month": "2025-02", "other_usd": "8"})["conversion_receipts"] == revised["conversion_receipts"]
     overridden = finance.save_month(root, {"month": "2025-02", "management_usd": "95"})
     assert finance.conversion_receipts(overridden) == {} and (archive / second["sha256"]).is_file()

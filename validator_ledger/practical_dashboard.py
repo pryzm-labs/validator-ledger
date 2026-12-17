@@ -372,6 +372,10 @@ VAULT_ESTIMATE_NOTE = ("The Vault target estimate assumes the recorded wallet ta
                        "It uses each epoch’s Vault active total and recorded wallet directions.")
 
 
+VAULT_SWITCH_HINT = ("Applies to Vault stake only: estimates active stake from your wallet targets "
+                     "when no record exists.")
+
+
 def vault_estimate_switch(enabled):
     checked, next_value, status = ("true", "no", "On") if enabled else ("false", "yes", "Off")
     return form("p-vault-estimate", f'<input type="hidden" name="enabled" value="{next_value}">'

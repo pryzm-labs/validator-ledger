@@ -163,11 +163,6 @@ def submit(app, p, fields, files):
         finance.save_recurring(root, {key: fields[key] for key in finance.RECURRING_FIELDS if key in fields})
         write_profile(root, p)
         return "/monthly?saved=recurring#recurring"
-    elif action == "p-inputs":
-        if "csv" not in files:
-            raise InputError("Select a monthly input CSV.")
-        finance.import_months(root, files["csv"][1])
-        dest = "monthly"
     elif action.startswith("p-capital-"):
         from .practical_capital_dashboard import submit as capital_submit
         redirect = capital_submit(app, p, fields)
@@ -189,6 +184,10 @@ def submit(app, p, fields, files):
         if wallet["address"] not in known:
             return "/stake?view=wallets&retrieval=" + refresh_wallets(app, p, [wallet], refresh=False)
         dest = "stake?view=wallets"
+    elif action == "p-lst-pool":
+        from .practical_pool_pages import save_lst_pool
+        save_lst_pool(root, p, fields)
+        return "/stake?view=wallets&done=saved#liquid-staking"
     elif action == "p-wallet-refresh":
         registry = stake.wallets(root, p["vote"])
         if not registry:

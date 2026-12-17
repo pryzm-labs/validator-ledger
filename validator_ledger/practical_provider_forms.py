@@ -2,7 +2,7 @@
 from collections import Counter
 from decimal import Decimal
 
-from . import practical_multi_stake as multi
+from . import practical_marinade, practical_multi_stake as multi
 from . import practical_statement as model
 from .allocation import utc
 from .dashboard_html import (button, grid, STATUS_LABELS, esc, form, input_field as field, page_destination, select_field as select, sol_amount, sol_text,
@@ -18,11 +18,15 @@ SFDP_AMOUNTS = dict(eligible_external_lamports="Eligible non-SFDP stake",
                     residual_active_lamports="Observed residual active")
 AMOUNT_LABELS = ("Eligible directed exposure", "Your direct active stake", "Total pool delegation to vote",
                  "Dependent matching target", "Your share of active matching")
+MARINADE = "Marinade matching"
 HISTORY_NOTES = {
     "Native": ("Only today’s stake accounts are known", "Past stake needs dated account evidence"),
     "SolBlaze": ("Current CLS targets and past tagged deposits are known", "Past active stake needs dated CLS allocations"),
     "JPool": ("JPool’s allocation covers the whole validator", "Your share needs your JPool assignments"),
     "Definity": ("Current positions and past tagged deposits are known", "Past active stake needs dated allocations"),
+    "Marinade bond": ("The bond comes from Marinade’s published auction results",),
+    "Validator LST": ("LST amounts are estimates from the pool’s stake and your wallets’ token balances",
+                      "They appear only when Estimate historical stake gaps is on"),
 }
 
 
@@ -209,7 +213,7 @@ def selection_form(profile):
         + ''.join(checkbox(p, p, p in selection["providers"]) for p in multi.PROVIDERS)
         + '</div></fieldset><fieldset><legend>Remove from the estimate</legend><div class="stake-choices">'
         + ''.join(checkbox(k, v, selection[k]) for k, v in COMPONENTS.items())
-        + '</div></fieldset>'
+        + checkbox("marinade", MARINADE, selection.get("marinade")) + '</div></fieldset>'
         + checkbox("estimate_stake_gaps", "Estimate historical stake gaps", profile.get("estimate_stake_gaps"))
         + '<p class="hint">Use neighboring evidence for isolated gaps and for the Vault ranking and bonus in epochs 1001–1051. '
           'Estimate wallet stake from saved transaction history and current snapshots where no record exists. '
@@ -221,7 +225,8 @@ def selection_form(profile):
 def selection_line(profile):
     selection = profile.get("stake_selection", multi.DEFAULT_SELECTION)
     scope = ", ".join(selection["providers"]) or "No providers selected"
-    components = ", ".join(label for key, label in COMPONENTS.items() if selection[key]) or "No stake components selected"
+    components = ", ".join([label for key, label in COMPONENTS.items() if selection[key]]
+                           + [MARINADE] * bool(selection.get("marinade"))) or "No stake components selected"
     return scope + " · " + components
 
 
@@ -257,6 +262,15 @@ def epoch_cards(profile, r):
                ("Your pool matching", amount(r["selected_pool_match_lamports"], chosen and selection["pool_matching"])),
                (sfdp_label, amount(r["selected_sfdp_lamports"], chosen and selection["sfdp"]
                                    and (selection["direct"] or selection["pool_matching"])))]
+    if selection.get("marinade"):
+        found = r.get("marinade") or {}
+        counted = chosen and (selection["direct"] or selection["pool_matching"])
+        shown = counted and r.get("selected_marinade_lamports") is not None and not found.get("note")
+        notes = [found.get("note"), *dict.fromkeys(found.get("issues", ())), shown and practical_marinade.MATCHING_NOTE]
+        label = "Your Marinade matching" + (table_note(bullets(notes)) if any(notes) else "")
+        if r.get("selected_marinade_lamports"):
+            label += " " + status_label("estimated")
+        metrics.append((label, amount(r.get("selected_marinade_lamports"), counted)))
     return ('<div class="metric-grid">' + ''.join('<div class="metric-card"><span class="metric-label">' + label
             + '</span><strong>' + value + '</strong></div>' for label, value in metrics) + '</div>')
 
@@ -340,12 +354,22 @@ def provider_panel(root, profile, history, reports, registry, query, scans, esti
                 kind = "estimated"
                 how = ("across the 1001–1051 bonus gap" if "following_epoch" in item["gap_estimate"]
                        else f'copied from epoch {item["gap_estimate"]["epoch"]}')
+        elif name == "Marinade bond" and status == "not checked":
+            # Nothing came from Marinade yet, so the zero is not attributed to its results.
+            kind, how, lines = "uncounted", "not checked", [item["note"]]
+        elif name == "Marinade bond":
+            how = "Your saved records" if item.get("source") == "saved record" else item.get("source", "")
+            lines = [shown_status(status).capitalize(), *filter(None, [item.get("note")])]
+            if item["direct_active"] is None:
+                kind, how = "uncounted", "amount unknown"
+                lines += HISTORY_NOTES[name]
         elif item.get("gap_estimate"):
             kind, how, lines = "estimated", f'copied from epoch {item["gap_estimate"]["epoch"]}', [item["confidence"]]
         elif item.get("traced_estimate"):
             kind = "estimated"
             how = "from your current stake accounts" if name == "Native" else "from your wallet history"
             how += " · capped at the pool’s stake" if item["traced_estimate"]["capped"] else ""
+            how += " · rate: " + item["rate_basis"] if item.get("rate_basis") else ""
             lines = list(item["traced_estimate"]["basis"])
         elif "missing history" in status:
             lines = list(HISTORY_NOTES[name])
@@ -369,7 +393,8 @@ def provider_panel(root, profile, history, reports, registry, query, scans, esti
             if status != "missing history":
                 lines.insert(0, shown_status(status).capitalize())
         elif not item["wallets"]:
-            how, lines = "No registered wallets", []
+            # With wallets registered, an LST without wallet rows has no pool added.
+            how, lines = "No pool added" if name == "Validator LST" and registry else "No registered wallets", []
         else:
             how, lines = "Your saved records", [shown_status(status).capitalize()]
         lines += item.get("issues", [])
@@ -382,8 +407,8 @@ def provider_panel(root, profile, history, reports, registry, query, scans, esti
             kind, how = "uncounted", "not selected"
         note = bullets(lines)
         rows.append([esc(name),
-                     amount(item["direct_active"]), "—" if name == "Native" else amount(item["matching_active"]),
-                     amount(item["pool_total"]),
+                     amount(item["direct_active"]), "—" if name in multi.UNMATCHED else amount(item["matching_active"]),
+                     "—" if name == "Marinade bond" else amount(item["pool_total"]),
                      (status_label(kind, how) if kind else esc(how)) + (table_note(note) if note else "")])
         directed = traced_sol if traced_sol is not None else item["exposure"]
         target = fmt(item["matching_target"], "net")
@@ -455,7 +480,9 @@ def input_forms(epochs, epoch, registry, report, query):
                   'bindings, manual assignments and DeFi balances. Allocate any shared matching award once across wallets. '
                   'Use confirmed absence only when the evidence covers both targets and active tranches for the full epoch.</p>'
                   + listings + form("p-provider-observation", grid(select("Provider", "provider", choices(multi.MANUAL_PROVIDERS), editing.get("provider")),
-                    select("Wallet", "wallet", wallet_options, editing.get("wallet")), select("Epoch", "epoch", epochs, epoch),
+                    # The bond belongs to the vote account, so its record names the validator, not a wallet.
+                    select("Wallet", "wallet", wallet_options + [("validator", "This validator (Marinade bond only)")],
+                           editing.get("wallet")), select("Epoch", "epoch", epochs, epoch),
                     select("Coverage", "coverage", [(word, shown_status(word)) for word in multi.COVERAGE], editing.get("coverage")),
                     field("Underlying position IDs (comma-separated)", "position_ids", ", ".join(editing.get("position_ids", []))),
                     field("Historical observation time (ISO 8601 with offset)", "observed_at", editing.get("observed_at")),
@@ -491,7 +518,7 @@ def submit(app, profile, fields):
     root, vote, action = app.root, profile["vote"], fields["action"]
     if action == "p-provider-selection":
         profile["stake_selection"] = dict(providers=[p for p in multi.PROVIDERS if fields.get(p) == "yes"],
-                                          **{k: fields.get(k) == "yes" for k in COMPONENTS})
+                                          **{k: fields.get(k) == "yes" for k in (*COMPONENTS, "marinade")})
         profile["estimate_stake_gaps"] = fields.get("estimate_stake_gaps") == "yes"
         return None
     row = dict(fields)

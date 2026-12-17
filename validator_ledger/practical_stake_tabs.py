@@ -32,12 +32,13 @@ def wallets(root, profile, query):
     from .practical_dashboard import panel, wallet_editor
     from .practical_directed_estimates import wallet_estimates
     from .practical_directed_history import saved_wallet_history
+    from .practical_pool_pages import lst_panel
     from .practical_pool_sources import latest_directed_wallet_amounts
     from .practical_provider_forms import directed_panel
     from .practical_stake import wallets as registered
 
     registry = registered(root, profile["vote"])
-    body = panel("Wallets and ownership dates", wallet_editor(registry, query), anchor="wallets")
+    body = panel("Wallets and ownership dates", wallet_editor(registry, query), anchor="wallets") + lst_panel(root, profile)
     if not registry:
         # Nothing to cover yet, so the revenue evidence is not read.
         return body
@@ -232,7 +233,9 @@ def summary(root, profile, history, recorded):
     """The answer for the period, the latest epoch's amounts, the monthly effect and the one place to choose providers."""
     from . import practical_statement as model
     from .dashboard_html import esc
-    from .practical_dashboard import panel, vault_estimate_switch
+    from .practical_dashboard import VAULT_SWITCH_HINT, panel, vault_estimate_switch
+    from .practical_multi_stake import DEFAULT_SELECTION
+    from .practical_pool_pages import summary_notes
     from .practical_provider_forms import epoch_cards, monthly_effect, selection_form, selection_line
     from .practical_stake import wallets as registered
 
@@ -246,12 +249,17 @@ def summary(root, profile, history, recorded):
         latest = max(results)
         body += (f'<p class="report-meta">Epoch {latest} · <a href="/stake?view=epochs&amp;epoch={latest}">see every epoch</a></p>'
                  + epoch_cards(profile, results[latest]) + period_sentence(profile, recorded, adjusted)
+                 + summary_notes(root, profile, results)
                  + panel("Monthly effect of selected stake", '<p class="report-meta">' + esc(selection_line(profile)) + '</p>'
                          + monthly_effect(recorded, adjusted), anchor="monthly-effect"))
     else:
         body += '<p><a href="/settings">Fetch historical revenue</a> to see what your stake earns.</p>'
-    return body + panel("Providers and matching", selection_form(profile)
-                        + vault_estimate_switch(model.vault_estimate_enabled(profile)), anchor="providers")
+    # The Vault target estimate only changes Vault stake; once on, it stays visible so it can be turned off.
+    enabled = model.vault_estimate_enabled(profile)
+    vault = "Vault" in profile.get("stake_selection", DEFAULT_SELECTION)["providers"]
+    switch = ('<div class="panel-setting">' + vault_estimate_switch(enabled)
+              + '<p class="hint">' + VAULT_SWITCH_HINT + '</p></div>') if vault or enabled else ""
+    return body + panel("Providers and matching", selection_form(profile) + switch, anchor="providers")
 
 
 def scenarios(root, profile, history, baseline):

@@ -50,6 +50,16 @@ def prevent_market_price_network(monkeypatch, request):
 
 
 @pytest.fixture(autouse=True)
+def skip_stake_pool_fetch(monkeypatch, request):
+    """A fetch's Marinade and liquid staking steps save an auction state per epoch even when the read fails,
+    which marks months partial. Tests that don't check those steps skip them, so their figures stay as before."""
+    from validator_ledger import practical_capital_dashboard
+
+    if not request.node.get_closest_marker("stake_pool_fetch"):
+        monkeypatch.setattr(practical_capital_dashboard, "capture_stake_pools", lambda *args: "")
+
+
+@pytest.fixture(autouse=True)
 def jpool_clock(monkeypatch):
     from validator_ledger import practical_jpool
 

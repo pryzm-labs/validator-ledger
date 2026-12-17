@@ -77,8 +77,6 @@ def test_month_and_recurring_saves_happen_in_place(web):
     tags = {action: tag for tag, action in re.findall(r'(<form [^>]*>)\s*<input type="hidden" name="action" value="(p-[\w-]+)"', html)}
     for action in ("p-month", "p-fx", "p-recurring"):
         assert 'data-swap=".page"' in tags[action], action
-    # A file import still loads a page.
-    assert 'data-swap' not in tags["p-inputs"]
 
 
 def test_recurring_edit_and_cancel_swap_in_place(tmp_path):

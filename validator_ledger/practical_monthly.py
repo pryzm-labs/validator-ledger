@@ -351,15 +351,15 @@ def collapsed(anchor, title, body, *, opened=False):
     return f'<details id="{anchor}"{" open" if opened else ""}><summary>{esc(title)}</summary>{body}</details>'
 
 
+BREAK_EVEN_HINT = ("What each month’s operating profit would pay for your time: the hours it covers at your rate, or the yearly full-time salary your recorded hours earned. A dash means the month made a loss or its result is unknown.")
+
+
 def workload_sections(recorded):
-    """Break-even workload and its sensitivity, from the recorded statement whichever revenue view is shown."""
+    """Break-even workload, from the recorded statement whichever revenue view is shown."""
     hours = summary_table(recorded, ("month", "labor_hours", "hourly_rate_usd", "break_even_hours_month",
                                      "break_even_hours_week", "break_even_annual_usd"))
-    sensitivity = [dict(item, month=row["month"]) for row in recorded for item in row["sensitivity"]]
-    return (collapsed("labor-scenarios", "Break-even workload and annual compensation · recorded", hours)
-            + collapsed("labor-sensitivity", "Workload and compensation sensitivity · recorded", summary_table(
-                sensitivity, ("month", "workload_basis", "labor_hours", "compensation_basis", "annual_salary_usd",
-                              "labor_value_usd", "economic_profit_usd"))))
+    return collapsed("labor-scenarios", "Break-even workload and annual compensation · recorded",
+                     '<p class="hint">' + BREAK_EVEN_HINT + '</p>' + hours)
 
 
 def expense_breakdown(rows):
@@ -417,14 +417,6 @@ def page(root, profile, query, rows, recorded, history, *, mode, view_note, ente
         kamino = kamino_return(root, profile, history, recorded)
         if kamino:
             sections += collapsed("kamino", "Validator return with Kamino", kamino)
-    importing = (entered or {}).get("action") == "p-inputs"
-    upload = form("p-inputs", '<label>Monthly CSV<input type="file" name="csv" accept=".csv" required></label>'
-                  + button("Import monthly inputs"), True)
-    sections += collapsed("import", "Import or export monthly inputs",
-                          '<p>Import updates the matching months.</p><a href="/download?kind=inputs">Export monthly inputs CSV</a>'
-                          '<p class="hint">The export holds only what each month has entered itself; '
-                          'recurring values are not included.</p>'
-                          + upload, opened=importing or query.get("import") == "1")
     body += '<div class="ledger-sections">' + sections + '</div>'
     # An open form asks before a link on the page discards what was typed. A month can arrive in place, so the
     # guard is always here, and ahead of the swap script so it is asked first.

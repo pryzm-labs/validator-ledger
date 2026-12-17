@@ -35,7 +35,7 @@ Files it writes can be read by you only. Nothing is uploaded, and the app sends 
 | Price cache | Hourly and month-end market prices with the original responses |
 | Validator info | The validator's published name, website, description and icon, with the original RPC responses and their request records |
 
-You can download your monthly inputs as a CSV, edit them and upload them again. The upload changes only the months and columns it contains, and is applied in full or not at all.
+Monthly inputs are entered on the **Monthly ledger** page, one month at a time or as recurring values. To keep a copy, back up the workspace folder.
 
 ## Original data and derived figures
 

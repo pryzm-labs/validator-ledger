@@ -15,6 +15,8 @@ from .amounts import require
 RPC = "https://api.mainnet-beta.solana.com"
 PROGRAM = "Stake11111111111111111111111111111111111111"
 MAX_U64 = 2**64 - 1
+# Marinade bond stake accounts have this withdraw authority. The bond is its own provider, never native stake.
+BOND_AUTHORITY = "7cgg6KhPd1G8oaoB48RyPDWu7uZs51jUpDYB3eq4VebH"
 
 
 def _read(request_body):
@@ -57,7 +59,7 @@ def _positions(result, wallet, vote):
             require(seen[address] == account, "Conflicting duplicate stake account")
             continue
         seen[address] = account
-        if roles:
+        if roles and authorities["withdrawer"] != BOND_AUTHORITY:
             positions.append(dict(account=address, authority_roles=roles, delegated_lamports=amount, balance_lamports=balance,
                                   activation_epoch=activation, deactivation_epoch=deactivation))
     directed = sum(p["delegated_lamports"] for p in positions if "staker" in p["authority_roles"]

@@ -202,6 +202,8 @@ def _missing_stake_sources(attribution, epochs, *, covered_only=False, mode="E")
         missing.update(dict.fromkeys(_missing_providers(report)))
         if report["selected_sfdp_lamports"] is None:
             missing["SFDP matching"] = None
+        if report.get("selected_marinade_lamports", 0) is None:
+            missing["Marinade matching"] = None
         if covered_only:
             if not report["validator_active_lamports"]:
                 missing["validator active stake"] = None
