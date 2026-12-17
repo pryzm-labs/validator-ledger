@@ -1,8 +1,6 @@
 """Editable earned-month USD inputs and operator labor for the practical statement."""
-import csv
 import fcntl
 import hashlib
-import io
 import json
 import os
 import re
@@ -307,13 +305,6 @@ def _save(root, updates, converted=None):
             row = _row({**previous, **update})
             receipts = {key: r for key, r in conversion_receipts(previous).items()
                         if _amount(row[key]) == Decimal(r["usd_total"])}
-            if FX_COLUMN in update:
-                imported = update[FX_COLUMN]
-                if isinstance(imported, dict):
-                    # Editing the USD cell in our own exported CSV supersedes its former conversion.
-                    imported = {key: r for key, r in imported.items()
-                                if key in receipts or r != conversion_receipts(previous).get(key)}
-                receipts = _verify_receipts(imported, row)
             if converted is not None:
                 receipts[converted["expense_field"]] = converted
             if receipts:
@@ -342,54 +333,6 @@ def save_converted_expense(root, fields):
     month = receipt["month"]
     update = {"month": month, receipt["expense_field"]: receipt["usd_total"]}
     return _save(root, [update], converted=receipt)[month]
-
-
-def _csv_text(value, *, importing=False):
-    # Protect spreadsheet text cells. Double an original leading apostrophe for round trips.
-    if importing:
-        return value[1:] if value.startswith(("''", "'=", "'+", "'-", "'@")) else value
-    return "'" + value if value.startswith(("'", "=", "+", "-", "@")) else value
-
-
-def export_months(root):
-    output = io.StringIO(newline="")
-    writer = csv.DictWriter(output, (*FIELD_LABELS, FX_COLUMN), lineterminator="\n")
-    writer.writeheader()
-    for _, row in sorted(read_months(root).items()):
-        values = {k: _csv_text(row[k]) if k in TEXT_FIELDS else row[k] for k in FIELD_LABELS}
-        values[FX_COLUMN] = json.dumps(row[FX_COLUMN], sort_keys=True) if FX_COLUMN in row else ""
-        writer.writerow(values)
-    return output.getvalue()
-
-
-def import_months(root, csv_text):
-    """Import an entire batch or none. Omitted columns preserve saved values."""
-    if isinstance(csv_text, bytes):
-        csv_text = csv_text.decode("utf-8-sig")
-    check_text(csv_text.encode())
-    reader = csv.DictReader(io.StringIO(csv_text.removeprefix("\ufeff"), newline=""), strict=True)
-    updates = {}
-    try:
-        columns = reader.fieldnames or []
-        if ("month" not in columns or len(columns) < 2 or set(columns) - {*FIELD_LABELS, FX_COLUMN}
-                or len(columns) != len(set(columns))):
-            raise InputError("Include month and at least one editable column from the monthly CSV template.")
-        for record in reader:
-            if None in record or None in record.values():
-                raise InputError("The monthly CSV contains a row with the wrong number of columns.")
-            month = record["month"].strip()
-            if month in updates:
-                raise InputError("Use one row per calendar month in the monthly CSV.")
-            updates[month] = {k: _csv_text(v, importing=True) if k in TEXT_FIELDS else v
-                              for k, v in record.items()}
-            updates[month]["month"] = month
-            if FX_COLUMN in record:
-                updates[month][FX_COLUMN] = json.loads(record[FX_COLUMN] or "{}")
-    except csv.Error:
-        raise InputError("The monthly CSV contains invalid quoting.") from None
-    if not updates:
-        raise InputError("The monthly CSV contains no input rows.")
-    _save(root, updates.values())
     return len(updates)
 
 
@@ -453,17 +396,10 @@ def _labor(row, surplus):
         else:
             limit_hours = surplus * annual_hours / salary
     salary_limit = surplus * annual_hours / selected_hours if affordable and selected_hours else None
-    sensitivity = []
-    for workload, quantity in hours.items():
-        for name, annual in BENCHMARKS.items():
-            cost = quantity * annual / annual_hours
-            sensitivity.append(dict(workload_basis=workload, compensation_basis=name, labor_hours=quantity,
-                                    annual_salary_usd=annual, labor_value_usd=cost,
-                                    economic_profit_usd=surplus - cost if surplus is not None else None))
     return dict(labor_hours=selected_hours, hourly_rate_usd=rate, labor_value_usd=labor_value,
                 economic_profit_usd=economic, break_even_hours_month=limit_hours,
                 break_even_hours_week=limit_hours * 12 / weeks if limit_hours is not None else None,
-                break_even_annual_usd=salary_limit, sensitivity=sensitivity, gaps=gaps)
+                break_even_annual_usd=salary_limit, gaps=gaps)
 
 
 def calculate_month(fields, net_usd, *, gross_usd=None):

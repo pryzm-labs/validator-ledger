@@ -12,6 +12,7 @@ import pytest
 
 from tests.server import Forms, local_server
 from validator_ledger import allocation, evidence, practical_capital_dashboard, practical_revenue
+from validator_ledger import practical_finance as finance
 from validator_ledger.dashboard_profile import read_profile, write_profile
 from validator_ledger.dashboard_profile import VOTES
 from validator_ledger.valuation import Rates
@@ -242,7 +243,7 @@ def test_month_editor_opens_one_month_and_saves_only_that_month(tmp_path):
         assert web.server.app.apply(dict(first_save, mainnet_usd="30"), {}) == "/monthly?month=2025-01&saved=2025-01#month-2025-01"
         forms = Forms(web.get(january)).actions
         assert forms["p-month"]["month"] == "2025-01" and "p-financial-view" not in forms
-        months = {r["month"]: r for r in exported(web, "inputs")}
+        months = finance.read_months(tmp_path / "public")
         assert months["2025-01"]["mainnet_usd"] == "30"
         assert months["2025-01"]["weekly_hours"] == "4" and months["2025-01"]["hourly_usd"] == "60"
         assert months[MONTH]["mainnet_usd"] == "1000" and months[MONTH]["monthly_hours"] == "28"
@@ -417,8 +418,7 @@ def test_public_month_finance_controls_exports_and_stale_edits(tmp_path):
     with local_server(tmp_path / "home") as web:
         assert web.request("GET", "/overview", headers={"Authorization": ""})[0] == 401
         public_example(web, root)
-        initial = web.get("/download?kind=inputs")
-        row, = exported(web, "inputs")
+        row, = finance.read_months(root).values()
         assert row["monthly_hours"] == "28" and row["workload_basis"] == "monthly"
         assert row["compensation_basis"] == "central"
         initial_statement, = exported(web, "monthly")
@@ -455,10 +455,6 @@ def test_public_month_finance_controls_exports_and_stale_edits(tmp_path):
         assert Decimal(with_fx["management_cost_usd"]) == Decimal("88.28")
         assert Decimal(with_fx["economic_profit_usd"]) - Decimal(with_zero["economic_profit_usd"]) == Decimal("411.72")
         assert b"Fictional original invoice and fixing" not in web.get("/download?kind=print")
-        web.post("/monthly", "p-inputs", uploads=[("csv", "monthly.csv", initial)])
-        assert web.get("/download?kind=inputs") == initial
-        restored, = exported(web, "monthly")
-        assert restored["economic_profit_usd"] == initial_statement["economic_profit_usd"]
 
 
 def test_detailed_scenarios_through_monthly_epoch_and_pool_forms(tmp_path):

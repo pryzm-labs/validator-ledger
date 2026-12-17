@@ -16,7 +16,7 @@ Set a key as an environment variable, or put it in a `.env` file in the project 
 ## When the dashboard fetches
 
 - **Fetch new data** reads what is missing for the reporting period and reuses what is already saved.
-- **Fetch the period again** rereads the period, so provider corrections are picked up.
+- **Fetch the period again** rereads the period, so provider corrections are picked up. Finished stake-pool epochs are not read again, because they don't change. A saved Marinade auction is read again only when Marinade publishes a newer run for that epoch or the auction's settings failed to load.
 - **Refresh wallets** rechecks every registered wallet and the included lending positions.
 - **Settings → Validator name and icon → Refresh validator info** rereads the validator's published name and icon. Adding a validator and every data fetch read them too.
 - Saving a new wallet checks that wallet straight away.
@@ -75,7 +75,9 @@ These sources are used only after you register a wallet, except where noted.
 | **JPool wallet** (`api.hc.jpool.one`, `api2.jpool.one`) | A wallet's JSOL holdings, manual assignments, current binding and the pool's SOL per JSOL | Current values only. Manual assignments are reserved first; only the rest follows the binding. |
 | **SolBlaze** (`stake.solblaze.org`) | A wallet's current custom liquid staking (CLS) target for your vote | Current only. A successful empty answer means a target of zero. |
 | **Definity** (`definity.finance`) | A wallet's directed definSOL, its SOL value and matching, plus the pool's current optimizer snapshot | Current only. A stale optimizer snapshot is not used. |
-| **Solana RPC** | Native stake accounts delegated to your vote, and the transaction history of each registered wallet | See below. |
+| **Solana RPC** | Native stake accounts delegated to your vote, the transaction history of each registered wallet, and the liquid staking pools you add | See below. |
+| **Marinade auction results** (GitHub `marinade-finance/ds-sam-pipeline`) | Each epoch's auction: your validator's bond, total, self and Foundation stake, Marinade's stake and matching on it, the auction's matching settings and Marinade's total stake | Read for every completed epoch in the period and the one before each, registered wallets or not. A saved auction is reused unless a newer run for its epoch appears. See below. |
+| **Sanctum LST list** (GitHub `igneous-labs/sanctum-lst-list`) | The public list of liquid staking tokens and the validator each single-validator pool stakes with | Read on every stake fetch, so **Wallets** can offer the pools listed for your validator. A list over 24 MB is refused. If it can't be read, the saved list is kept. |
 | **LST Radar** (`lstradar.com`) | Historical SOL value of bSOL and definSOL by epoch | Only on-chain, non-stale snapshots are used. Reused for 24 hours. |
 | **Kamino** (`api.kamino.finance`) | Lending positions that hold a liquid staking token against SOL debt, and their history | See below. |
 
@@ -96,6 +98,33 @@ Bursts of requests to `api.jpool.one` can trigger an anti-bot challenge page. Th
 - **Direction history.** For each wallet, from the start of your declared ownership, the app reads finalized signatures and checks transactions that may be pool deposits or direction requests. Each run reads up to eight pages of 500 signatures and 16 transactions, then saves its place and continues next time. For Definity it also checks the wallet's definSOL token account, even one that has since closed, with up to two more pages and 12 transactions per run.
 - The public RPC may not keep old transactions. Gaps stay marked as incomplete.
 
+### Liquid staking pools on the Solana RPC
+
+These reads run only after you add a pool on **Your stake → Wallets → Liquid staking tokens**.
+
+- **The pool.** `getAccountInfo` reads the pool account and its list of validators when you add it and again on each fetch, so a pool that starts staking with other validators is noticed. It also reads the pool's stake account for your validator.
+- **The pool's stake on your validator.** `getInflationReward` on that stake account gives its balance after each epoch's reward. Each pool takes one request per epoch. Requests are spaced at least 0.3 seconds apart, and a rate-limited request is retried after 2, 4, 8 and 16 seconds. A request that still fails is recorded as failed for that epoch.
+- **SOL per token.** The pool account gives today's rate. Past rates come from the transactions that withdrew SOL from the pool's reserve: up to 10 pages of 1,000 reserve signatures and 60 transactions per fetch, from the period start less one epoch to its end plus one. The next fetch continues where this one stopped.
+- **Your tokens.** For each registered wallet and pool, the signatures and transactions of the wallet's token account for the pool's token: up to 4 pages of 1,000 signatures and 40 transactions per fetch, from the start of your ownership. Later fetches add only newer transactions. A transaction that still can't be read after 3 tries is set aside. Your balance from that transaction to the next readable one is then unknown, and every fetch counts the wallet as a gap.
+
+### Marinade auction results
+
+- One request to the GitHub Git Trees API (`api.github.com`) lists the whole `auctions` folder. For each epoch the app uses the last auction run for that epoch.
+- For each epoch it needs, and the one before it, the app reads that auction's results and settings from `raw.githubusercontent.com`. Responses are requested compressed and kept exactly as delivered.
+- A saved auction is read again only when the list shows a newer run for its epoch, or when its settings failed to load. An auction that failed to load, or arrived corrupted, is tried again on the next fetch.
+- If the list can't be read, or GitHub says it was cut short, every epoch still needed counts as a failed fetch. Nothing is treated as zero.
+- Until a fetch has read the whole list, the bond and Marinade matching show as not checked, even if earlier fetches couldn't reach GitHub. The fetch message names those epochs. See [Stake and matching](STAKE_AND_MATCHING.md#marinade-bond).
+
+### Stake pool fetch steps
+
+A stake fetch ends with three steps, each shown in the progress list:
+
+1. **Reading Marinade auction results**
+2. **Reading liquid staking pool history**: the Sanctum list, then each added pool's stake history and rates
+3. **Reading your liquid staking token history**
+
+Each step reports its own gaps, for example "Marinade auction results: 1 epoch missing." or "Liquid staking token history: no gaps." A source that fails is recorded as failed, never as zero, and earlier saved results stay. Public example validators skip these steps.
+
 ### Kamino
 
 - **Discovery** reads Kamino's list of supported pairs, the wallet's current positions in each market, and up to four pages of 500 wallet events. Pairs are a liquid staking token supported here against SOL debt.
@@ -110,3 +139,4 @@ Bursts of requests to `api.jpool.one` can trigger an anti-bot challenge page. Th
 - **Definity's** reported deployed matching is a provider figure; on-chain activation can differ.
 - **The Vault** awards extra stake to its top directed-stake validators. For epochs 1001 to 1051 the published flags do not reproduce who got the award, so those epochs need an estimate. See [Stake and matching](STAKE_AND_MATCHING.md#the-vault).
 - **Current snapshots are not history.** A current target, binding or balance describes the moment it was fetched. Historical figures need dated evidence.
+- **Marinade's** published bond is used as recorded. Its matching follows rules that do not fully match its documentation, so the app's Marinade matching figure is an estimate. See [Stake and matching](STAKE_AND_MATCHING.md#marinade-matching).

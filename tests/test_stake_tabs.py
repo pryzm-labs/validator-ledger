@@ -149,10 +149,10 @@ def test_the_summary_answers_for_the_period(stake):
     top = cards(page)
     assert top["Your direct stake"] == "14,000.00 SOL" and top["Your SFDP matching"] == "12,800.00 SOL"
     for present in ('Epoch 801 · <a href="/stake?view=epochs&amp;epoch=801">see every epoch</a>', '"p-provider-selection"',
-                    '"p-vault-estimate"', '<section class="panel" id="providers"><h2>Providers and matching</h2>',
+                    '<section class="panel" id="providers"><h2>Providers and matching</h2>',
                     "Monthly effect of selected stake", "135.2"):
         assert present in page, present
-    for gone in ("Attribution by epoch", "Revenue scenarios", '"p-wallet"', "<details><summary>Providers and matching",
+    for gone in ('"p-vault-estimate"', "Attribution by epoch", "Revenue scenarios", '"p-wallet"', "<details><summary>Providers and matching",
                  "Revenue with and without your stake", "Pool matching and bonuses"):
         assert gone not in page, gone
 
@@ -233,10 +233,14 @@ def test_the_ledger_shows_the_recorded_workload_sections(stake):
     page = web.get("/monthly").decode()
     assert ('<details id="labor-scenarios"><summary>Break-even workload and annual compensation · recorded</summary>'
             in page)
-    assert "<summary>Workload and compensation sensitivity · recorded</summary>" in page
+    assert "Workload and compensation sensitivity" not in page and 'id="labor-sensitivity"' not in page
     assert page.index('id="expenses"') < page.index('id="labor-scenarios"') < page.index('id="earned-revenue"')
     section = page.split('id="labor-scenarios"')[1].split("</details>")[0]
     assert "<table" in section and "2025-02" in section
+    # The panel says what it is for, ahead of its table.
+    hint = ('<p class="hint">What each month’s operating profit would pay for your time: the hours it covers at your '
+            'rate, or the yearly full-time salary your recorded hours earned. A dash means the month made a loss or its result is unknown.</p>')
+    assert hint in section and section.index(hint) < section.index("<table")
 
 
 def test_no_link_points_at_a_removed_address(stake):
@@ -251,7 +255,8 @@ def test_no_link_points_at_a_removed_address(stake):
 
 @pytest.mark.parametrize("action, tab", [("p-wallet", "wallets"), ("p-provider-observation", "epochs"), ("p-sfdp", "epochs"),
                                          ("p-provider-selection", "summary"), ("p-vault-estimate", "summary"),
-                                         ("p-pools", "scenarios"), ("p-capital-settings", "capital")])
+                                         ("p-pools", "scenarios"), ("p-capital-settings", "capital"),
+                                         ("p-lst-pool", "wallets")])
 def test_a_form_lives_on_its_tab(action, tab):
     from validator_ledger import practical_forms
     section, query = practical_forms.home(action, {"epoch": "801"})
@@ -403,3 +408,243 @@ def test_scenarios_links_to_the_monthly_effect_only_when_summary_has_it(stake, m
     assert "Fetch historical revenue" in summary and 'id="monthly-effect"' not in summary
     page = web.get("/stake?view=scenarios").decode()
     assert 'id="revenue-scenarios"' in page and "#monthly-effect" not in page
+
+
+# Marinade bond, validator LSTs and Marinade matching on the pages, through the real forms.
+BOND, LST = "Marinade bond", "Validator LST"
+REFUSAL = "Only a pool that stakes with this validator alone can be added."
+HINT = ("Add a liquid staking token whose pool stakes only with this validator. Tokens in your registered wallets "
+        "count as your stake when Estimate historical stake gaps is on.")
+
+
+def vote_of(root):
+    from validator_ledger.dashboard_profile import read_profile
+    return read_profile(root)["vote"]
+
+
+def pool_address():
+    from validator_ledger.stake_pools import POOL_PROGRAMS, find_program_address
+    return find_program_address([b"synthetic pool"], POOL_PROGRAMS[1])[0]
+
+
+def chain(monkeypatch, vote, validators=1, *, fail=False):
+    """A pool account read from a synthetic chain: the Task 1 builder puts the validator list at WALLET."""
+    from tests.test_stake_pools import synthetic_list_bytes, synthetic_pool_bytes
+    from validator_ledger import practical_lst
+    from validator_ledger.stake_pools import POOL_PROGRAMS
+    entries = [{"vote": vote}] + [{"vote": WALLET}] * (validators - 1)
+    accounts = {pool_address(): synthetic_pool_bytes(), WALLET: synthetic_list_bytes(entries)}
+    reads = []
+
+    def read(address):
+        reads.append(address)
+        if fail:
+            raise OSError("synthetic RPC failure")
+        return POOL_PROGRAMS[1], accounts[address]
+    monkeypatch.setattr(practical_lst, "account_reader", lambda root, vote, **kwargs: read)
+    return reads
+
+
+def save_list(root, vote):
+    """Save a synthetic Sanctum list that names the pool for this validator."""
+    from validator_ledger import practical_lst
+    text = (f'[[sanctum_lst_list]]\nname = "Synthetic Staked SOL"\nsymbol = "synSOL"\nmint = "{WALLET}"\n'
+            f'pool = {{ program = "SanctumSpl", pool = "{pool_address()}", vote_account = "{vote}" }}\n')
+    practical_lst.refresh_list(root, vote, read=lambda url: (200, text.encode()))
+
+
+def lst_panel(page):
+    return page.split('<section class="panel" id="liquid-staking">')[1].split("</section>")[0]
+
+
+def test_adding_a_listed_pool_shows_it_in_the_panel(stake, monkeypatch):
+    from validator_ledger import practical_lst
+    web, root = stake
+    vote = vote_of(root)
+    save_list(root, vote)
+    reads = chain(monkeypatch, vote)
+    panel = lst_panel(web.get("/stake?view=wallets").decode())
+    assert "<h2>Liquid staking tokens</h2>" in panel and HINT in plain(panel)
+    assert f'<option value="{pool_address()}">Synthetic Staked SOL</option>' in panel and 'name="pool"' in panel
+    web.post("/stake?view=wallets", "p-lst-pool", {"listed": pool_address()})
+    # The listed choice still goes through the on-chain check.
+    assert reads == [pool_address(), WALLET]
+    assert [row["pool"] for row in practical_lst.pools(root, vote)] == [pool_address()]
+    panel = lst_panel(web.get("/stake?view=wallets").decode())
+    assert "Synthetic Staked SOL" in panel and pool_address() in panel and "<option" not in panel
+    web.post("/stake?view=wallets", "p-lst-pool", {"remove": pool_address()})
+    assert practical_lst.pools(root, vote) == []
+    assert "Synthetic Staked SOL</td>" not in lst_panel(web.get("/stake?view=wallets").decode())
+
+
+def test_without_a_saved_list_only_the_address_field_shows(stake, monkeypatch):
+    from validator_ledger import practical_lst
+    web, root = stake
+    panel = lst_panel(web.get("/stake?view=wallets").decode())
+    assert "<select" not in panel and 'name="pool"' in panel
+    assert "Pools listed for this validator appear here after the first fetch." in panel
+    chain(monkeypatch, vote_of(root))
+    web.post("/stake?view=wallets", "p-lst-pool", {"pool": pool_address()})
+    assert [row["pool"] for row in practical_lst.pools(root, vote_of(root))] == [pool_address()]
+
+
+def test_a_pasted_multi_validator_pool_is_refused_in_place(stake, monkeypatch):
+    from validator_ledger import practical_lst
+    web, root = stake
+    chain(monkeypatch, vote_of(root), validators=2)
+    page = web.post("/stake?view=wallets", "p-lst-pool", {"pool": pool_address()}, expected=400).decode()
+    panel = lst_panel(page)
+    assert re.search(r'name="pool"[^>]*aria-invalid="true"', panel) or re.search(r'aria-invalid="true"[^>]*name="pool"', panel)
+    assert f'<span class="field-error" role="alert" id="error-pool" data-rejection>{html.escape(REFUSAL)}</span>' in panel
+    assert practical_lst.pools(root, vote_of(root)) == []
+
+
+def test_a_pool_that_cannot_be_read_saves_nothing(stake, monkeypatch):
+    from validator_ledger import practical_lst
+    web, root = stake
+    chain(monkeypatch, vote_of(root), fail=True)
+    page = web.post("/stake?view=wallets", "p-lst-pool", {"pool": pool_address()}, expected=400).decode()
+    assert "The pool couldn’t be read. Try again later." in plain(lst_panel(page))
+    assert practical_lst.pools(root, vote_of(root)) == []
+    empty = web.post("/stake?view=wallets", "p-lst-pool", {}, expected=400).decode()
+    assert "Choose a listed pool or enter a pool address." in plain(lst_panel(empty))
+
+
+def selection(web, **extra):
+    web.post("/stake", "p-provider-selection", dict(Native="yes", JPool="yes", direct="yes", pool_matching="yes",
+                                                    sfdp="yes", **extra))
+
+
+def test_marinade_matching_is_a_choice_that_survives_saving_and_shows_a_card(stake):
+    from validator_ledger.dashboard_profile import read_profile
+    web, root = stake
+    assert "Your Marinade matching" not in web.get("/stake").decode()
+    selection(web, marinade="yes")
+    assert read_profile(root)["stake_selection"]["marinade"] is True
+    page = web.get("/stake").decode()
+    assert '<input type="checkbox" name="marinade" value="yes" checked>Marinade matching</label>' in page
+    # No auction was ever fetched, so the matching counts as zero and says why.
+    assert "Your Marinade matching" in cards(page) and cards(page)["Your Marinade matching"] == "0.00 SOL"
+    assert "Marinade matching not checked yet: fetch historical data to check it." in page
+    assert "Marinade matching" in page.split('class="report-meta">')[2].split("</p>")[0]
+    # Saving the form again keeps the choice; leaving the box empty turns it off.
+    selection(web, marinade="yes")
+    assert read_profile(root)["stake_selection"]["marinade"] is True
+    assert "Your Marinade matching" in web.get("/stake?view=epochs").decode()
+    selection(web)
+    assert read_profile(root)["stake_selection"]["marinade"] is False
+    assert "Your Marinade matching" not in web.get("/stake").decode()
+
+
+def auctions(root, **validator):
+    """Synthetic auction results for the workspace's epochs 800 and 801, with the validator listed."""
+    from tests.test_marinade import entry, publish, results
+    from validator_ledger import practical_marinade
+    vote = vote_of(root)
+    files = {f"{e}.10": results(e, entry(vote, **validator)) for e in (799, 800, 801)}
+    practical_marinade.capture_auctions(root, vote, [800, 801], read=publish(files))
+
+
+def test_the_summary_notes_auction_stake_that_is_not_removed(stake):
+    web, root = stake
+    auctions(root, sam_target="2000")
+    assert ("Marinade auction stake you won by bidding is not removed: up to 2,000.00 SOL in epochs 800 to 801."
+            in plain(web.get("/stake").decode()))
+
+
+def provider_row(page, name):
+    table = page.split('id="provider-coverage"')[1]
+    return next(row for row in table.split("<tr>") if row.startswith(f"<td>{name}</td>"))
+
+
+def test_by_epoch_lists_the_bond_and_lst_rows(stake):
+    web, root = stake
+    selection(web, **{BOND: "yes", LST: "yes"})
+    page = web.get("/stake?view=epochs").decode()
+    # Before any auction was fetched, the bond is not checked and says so where provider notes show.
+    note = "Marinade bond not checked yet: fetch historical data to check it."
+    row = provider_row(page, BOND)
+    assert '<span class="status status-uncounted">Not counted</span> not checked' in row and note in row
+    assert "Marinade auction results" not in row       # nothing came from Marinade yet
+    assert note in plain(web.get("/stake").decode())
+    # Without a saved pool the LST row says so, not that wallets are missing.
+    assert "No pool added" in provider_row(page, LST)
+    auctions(root, bond="408.545")
+    row = provider_row(web.get("/stake?view=epochs").decode(), BOND)
+    assert 'title="408.545"' in row and "Historical record" in row and "Marinade auction results" in row
+    assert note not in row and note not in web.get("/stake").decode()
+
+
+def test_a_failed_auction_read_names_the_bond_for_the_partial_month(stake):
+    from tests.test_marinade import INDEX, Reader, index
+    from validator_ledger import practical_marinade
+    web, root = stake
+    selection(web, **{BOND: "yes"})
+    # The index lists the auctions, but their results can't be read.
+    listed = Reader({INDEX: (200, index("799.10", "800.10", "801.10"))})
+    practical_marinade.capture_auctions(root, vote_of(root), [800, 801], read=listed)
+    summary = plain(web.get("/stake").decode())
+    # The existing missing-source wording already names the bond (SFDP follows from the lagged epoch).
+    assert "Missing historical stake or matching evidence for Marinade bond, SFDP matching." in summary
+    row = provider_row(web.get("/stake?view=epochs").decode(), BOND)
+    assert "Fetch failed" in row and "The bond comes from Marinade’s published auction results" in row
+
+
+def test_lst_estimates_name_how_the_token_rate_was_found(stake, monkeypatch):
+    from validator_ledger import practical_lst
+    web, root = stake
+    monkeypatch.setattr(practical_lst, "pools", lambda r, v: [dict(pool=pool_address(), name="Synthetic Staked SOL")])
+    from tests.public_accounts import OLD_WALLET
+    estimate = dict(pool_total=20_000 * SOL, pool_coverage="historical record", wallets={WALLET: 1_000 * SOL, OLD_WALLET: 0},
+                    rate_basis="extended from the nearest point")
+    monkeypatch.setattr(practical_lst, "lst_estimates", lambda r, profile, history: {800: estimate, 801: estimate})
+    selection(web, **{LST: "yes", "estimate_stake_gaps": "yes"})
+    row = provider_row(web.get("/stake?view=epochs").decode(), LST)
+    assert "Estimated" in row and "from your wallet history · rate: extended from the nearest point" in row
+    assert "1,000.00" in row
+
+
+def test_the_marinade_card_says_its_rules_differ_from_the_documentation_whenever_it_shows_a_figure(stake, monkeypatch):
+    from validator_ledger import practical_marinade
+    web, root = stake
+    note = html.escape(practical_marinade.MATCHING_NOTE)
+    selection(web, marinade="yes", estimate_stake_gaps="yes")
+    card = web.get("/stake").decode().split("Your Marinade matching")[1].split("</strong>")[0]
+    assert "Marinade matching not checked yet" in card and note not in card      # not checked: no figure yet
+    monkeypatch.setattr(practical_marinade, "FIRST_MATCHING_AUCTION", 700)
+    auctions(root, allocation="2000", active="1500")
+    card = web.get("/stake").decode().split("Your Marinade matching")[1].split("</strong>")[0]
+    assert "status-estimated" in card and note in card                           # an estimated figure
+    selection(web, marinade="yes")
+    card = web.get("/stake").decode().split("Your Marinade matching")[1].split("</strong>")[0]
+    assert "status-estimated" in card and note in card                           # the same without gap estimates
+
+
+def test_without_gap_estimates_the_marinade_card_still_shows_its_estimate(stake, monkeypatch):
+    from validator_ledger import practical_marinade
+    web, root = stake
+    # The synthetic epochs 800 and 801 predate Marinade Stake Matching; move its start so they count.
+    monkeypatch.setattr(practical_marinade, "FIRST_MATCHING_AUCTION", 700)
+    # Marinade allocated 2,000 SOL and 1,500 SOL is active in each epoch.
+    auctions(root, allocation="2000", active="1500")
+    selection(web, marinade="yes")
+    page = web.get("/stake").decode()
+    card = page.split("Your Marinade matching")[1].split("</strong>")[0]
+    assert "status-estimated" in card and "turn on Estimate historical stake gaps" not in card
+    missing = plain(page).split("Missing historical stake or matching evidence for")
+    assert len(missing) == 1 or "Marinade matching" not in missing[1].split(".")[0]
+
+
+def test_the_vault_target_switch_shows_only_where_it_applies(stake):
+    from validator_ledger.practical_dashboard import VAULT_SWITCH_HINT
+    web, _ = stake
+    page = web.get("/stake").decode()                       # the example selects Native and JPool only
+    assert '"p-vault-estimate"' not in page and VAULT_SWITCH_HINT not in page
+    selection(web, Vault="yes")
+    page = web.get("/stake").decode()
+    assert '"p-vault-estimate"' in page and VAULT_SWITCH_HINT in page
+    # Turned on while Vault was selected, it stays visible so it can be turned off.
+    selection(web, Vault="yes")
+    web.post("/stake", "p-vault-estimate", {"enabled": "yes"})
+    selection(web)
+    assert '"p-vault-estimate"' in web.get("/stake").decode()

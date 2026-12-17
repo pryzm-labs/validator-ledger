@@ -506,15 +506,14 @@ def test_a_rejected_allocation_edit_keeps_its_values_and_stays_an_edit(ledger):
     assert stored(root) == before
 
 
-def test_a_monthly_import_and_finishing_setup_go_through_during_a_job(ledger, monkeypatch):
+def test_a_month_save_and_finishing_setup_go_through_during_a_job(ledger, monkeypatch):
     from validator_ledger.dashboard_profile import write_profile
     web, root = ledger
     write_profile(root, dict(read_profile(root), setup_pending=True))
-    upload = b"month,mainnet_usd\n2025-02,777\n"
     finish = Forms(web.get("/overview")).actions["p-setup-done"]     # a tab opened before the fetch
     release = blocked_job(web, monkeypatch)
     try:
-        web.post("/monthly", "p-inputs", uploads=[("csv", "monthly.csv", upload)])
+        web.post("/monthly?month=2025-02", "p-month", dict(mainnet_usd="777"))
         send(web, finish, 303)
     except BaseException:
         release.set()

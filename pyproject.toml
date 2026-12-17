@@ -30,5 +30,6 @@ module-name = "validator_ledger"
 
 [tool.pytest.ini_options]
 addopts = "-p no:cacheprovider"
-markers = ["reads_keys: checks how keys are found; the price key stub is left off"]
+markers = ["reads_keys: checks how keys are found; the price key stub is left off",
+           "stake_pool_fetch: runs the Marinade and liquid staking steps of a fetch, which other tests skip"]
 testpaths = ["tests"]

@@ -31,7 +31,7 @@ HISTORICAL = {"p-thresholds", "p-map", "p-unmap", "p-payer", "p-stake"}
 CAPITAL = {"p-capital-settings", "p-capital-position", "p-capital-cost", "p-capital-override", "p-capital-include"}
 
 # Saves that touch nothing a running fetch reads or writes, and that start no fetch and rebuild no statement.
-BUSY_ACTIONS = {"p-month", "p-fx", "p-recurring", "p-inputs", "p-provider-selection", "p-vault-estimate", "p-pools",
+BUSY_ACTIONS = {"p-month", "p-fx", "p-recurring", "p-provider-selection", "p-vault-estimate", "p-pools",
                 "p-financial-view", "p-setup-done"}
 WAIT = "A fetch is running. This can be saved when it finishes."
 
@@ -42,13 +42,11 @@ def home(action, fields):
         return "monthly", {"month": fields.get("month", "")}
     if action == "p-recurring":
         return "monthly", {"edit": "recurring"}
-    if action == "p-inputs":
-        return "monthly", {"import": "1"}
     if action in {"p-period", "appearance"}:
         return "settings", {}
     if action in HISTORICAL:
         return "reports", {"detail": "historical"}
-    if action == "p-wallet":
+    if action in {"p-wallet", "p-lst-pool"}:
         return "stake", {"view": "wallets"}
     if action in {"p-provider-selection", "p-vault-estimate"}:
         return "stake", {}
@@ -77,8 +75,10 @@ def record_stamp(root, profile, action, key=""):
         return _digest(finance.read_months(root).get(key))
     if action == "p-recurring":
         return _digest(finance.read_recurring(root))
-    if action == "p-inputs":
-        return _digest(finance.read_months(root))
+    if action == "p-lst-pool":
+        # Only the list of added pools: a fetch rewrites the pools' evidence beside it.
+        path = Path(root) / "practical-stake" / public_key(profile["vote"]) / "lst" / "lst-pools.json"
+        return _digest(sha256(path.read_bytes()).hexdigest() if path.is_file() else None)
     if action in PROFILE_KEYS:
         return _digest([profile.get(name) for name in PROFILE_KEYS[action]])
     if action in STORES:

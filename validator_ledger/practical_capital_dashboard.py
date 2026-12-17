@@ -1,6 +1,7 @@
 """Private Personal Capital Performance view on the existing local dashboard."""
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from http.client import HTTPException
 from itertools import groupby
 from urllib.parse import urlencode
 
@@ -22,6 +23,9 @@ REPORT_LINKS = ('<a href="/download?kind=monthly&amp;performance=1">Monthly CSV 
                 '<a href="/download?kind=annual&amp;performance=1">Annual CSV with capital analysis</a> · '
                 '<a href="/download?kind=print&amp;performance=1">Print with capital analysis</a>')
 JPOOL_RANGE_WINDOW = 16
+# A stake source that can't be reached leaves a gap, never a failed fetch. The captures turn malformed answers
+# into gaps themselves, so a KeyError or ValueError reaching here is a bug and fails the job.
+SOURCE_ERRORS = (OSError, HTTPException)
 
 
 def signed_sol(n, *, exact=False):
@@ -255,6 +259,7 @@ def capture_wallet_sources(root, vote, registry, progress, *, refresh, pool_sinc
     from .practical_multi_stake import MANUAL_PROVIDERS
     from .practical_native_stake import capture_native
     from .practical_pool_sources import capture_current, checked_wallet_providers
+    from .practical_stake_extra import EXTRA_PROVIDERS
 
     addresses = [w["address"] for w in registry]
     saved = set() if refresh else checked_wallet_providers(root, vote, pool_since=pool_since)
@@ -262,7 +267,7 @@ def capture_wallet_sources(root, vote, registry, progress, *, refresh, pool_sinc
     gaps = lookups = discoveries = 0
     for i, address in enumerate(addresses, 1):
         for provider in MANUAL_PROVIDERS:
-            if (address, provider) in saved:
+            if (address, provider) in saved or provider in EXTRA_PROVIDERS:   # no current wallet check
                 continue
             progress(f"Checking {provider} for wallet {i} of {len(addresses)}", 0, None)
             observation = (capture_native(root, vote, address) if provider == "Native"
@@ -371,6 +376,58 @@ def _capture_jpool_allocations(root, vote, requested, progress):
     return " ".join(notes)
 
 
+def _gaps(source, count, noun, state="missing"):
+    return f"{source}: {count} {noun}{'' if count == 1 else 's'} {state}." if count else f"{source}: no gaps."
+
+
+def _gap_count(read, fallback):
+    """The gap count a capture returns, or ``fallback`` when its source fails: a failure never stops the fetch."""
+    try:
+        return read()
+    except SOURCE_ERRORS:
+        return fallback
+
+
+def capture_stake_pools(root, profile, history, epochs, progress):
+    """Marinade auction results, liquid staking pool history and wallet token history for completed epochs.
+
+    The saved liquid staking token list is refreshed even without a saved pool, so one can be offered."""
+    from . import practical_lst as lst
+    from . import practical_marinade as marinade
+
+    vote, notes = profile["vote"], []
+    progress("Reading Marinade auction results")
+    if epochs:
+        wanted = len(set(epochs) | {e - 1 for e in epochs})
+        failed = _gap_count(lambda: len(marinade.capture_auctions(root, vote, epochs)["failed"]), wanted)
+        notes.append(_gaps("Marinade auction results", failed, "epoch"))
+    else:
+        notes.append("Marinade auction results: no completed epoch to check.")
+    progress("Reading liquid staking pool history")
+    try:
+        lst.refresh_list(root, vote)
+    except SOURCE_ERRORS:
+        notes.append("Liquid staking token list not refreshed; the saved list is kept.")
+    pools = lst.pools(root, vote)
+    several = len(pools) > 1   # the captures count each pool's epochs and token accounts separately
+    if not pools:
+        notes.append("No liquid staking pool saved.")
+    elif epochs:
+        held = _gap_count(lambda: lst.capture_pool_history(root, vote, epochs)["gaps"], len(epochs) * len(pools))
+        rates = _gap_count(lambda: lst.capture_rate_points(root, vote, epochs)["gaps"], len(pools))
+        notes += [_gaps("Liquid staking pool history", held, "pool epoch" if several else "epoch"),
+                  _gaps("Liquid staking token rates", rates, "pool", "without a rate")]
+    progress("Reading your liquid staking token history")
+    registry = wallets(root, vote)
+    if pools and not registry:
+        notes.append("No wallet registered for liquid staking token history.")
+    elif pools:
+        tokens = _gap_count(lambda: lst.capture_wallet_tokens(root, profile, history)["gaps"], len(registry) * len(pools))
+        notes.append(_gaps("Liquid staking token history", tokens, "wallet token account" if several else "wallet",
+                           "incomplete"))
+    return " ".join(notes)
+
+
 def capture_personal_sources(root, profile, history, progress, *, reingest):
     """Archive supported sources when a reporting period is fetched."""
     from .practical_jobs import capture_delegation
@@ -392,6 +449,7 @@ def capture_personal_sources(root, profile, history, progress, *, reingest):
         pool_since = datetime.now(timezone.utc) - timedelta(days=1)
         notes.append(capture_wallet_sources(root, vote, registry, progress, refresh=False, pool_since=pool_since))
     notes.append(capture_kamino_history(root, profile, positions(root, vote), progress, refresh=reingest))
+    notes.append(capture_stake_pools(root, profile, history, [e["epoch"] for e in completed], progress))
     return " ".join(filter(None, notes))
 
 

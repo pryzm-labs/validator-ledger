@@ -65,6 +65,8 @@
 !/validator_ledger/practical_jpool.py
 !/validator_ledger/practical_kamino_positions.py
 !/validator_ledger/practical_kamino_sources.py
+!/validator_ledger/practical_lst.py
+!/validator_ledger/practical_marinade.py
 !/validator_ledger/practical_market_prices.py
 !/validator_ledger/practical_monthly.py
 !/validator_ledger/practical_multi_stake.py
@@ -79,12 +81,15 @@
 !/validator_ledger/practical_setup.py
 !/validator_ledger/practical_sfdp.py
 !/validator_ledger/practical_stake.py
+!/validator_ledger/practical_stake_extra.py
+!/validator_ledger/practical_pool_pages.py
 !/validator_ledger/practical_stake_sources.py
 !/validator_ledger/practical_stake_tabs.py
 !/validator_ledger/practical_statement.py
 !/validator_ledger/producer.py
 !/validator_ledger/providers.py
 !/validator_ledger/retrieval-progress.js
+!/validator_ledger/stake_pools.py
 !/validator_ledger/stake_sources.py
 !/validator_ledger/svt.py
 !/validator_ledger/validator_info.py
@@ -110,6 +115,8 @@
 !/tests/test_kamino_sources.py
 !/tests/test_keys.py
 !/tests/test_logo.py
+!/tests/test_lst.py
+!/tests/test_marinade.py
 !/tests/test_market_prices.py
 !/tests/test_monthly_ledger.py
 !/tests/test_multi_stake.py
@@ -125,6 +132,7 @@
 !/tests/test_providers.py
 !/tests/test_revenue.py
 !/tests/test_sfdp.py
+!/tests/test_stake_pools.py
 !/tests/test_stake_tabs.py
 !/tests/test_svt.py
 !/tests/test_validator_identity_pages.py

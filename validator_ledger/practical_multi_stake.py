@@ -12,13 +12,15 @@ from .practical_stake import _ratio, wallets
 from .practical_stake_sources import folder, freeze
 from .amounts import require
 
-PROVIDERS = ("Vault", "Native", "SolBlaze", "JPool", "Definity")
+PROVIDERS = ("Vault", "Native", "SolBlaze", "JPool", "Definity", "Marinade bond", "Validator LST")
 MANUAL_PROVIDERS = PROVIDERS[1:]
+UNMATCHED = {"Native": "Native stake has no pool allocation or pool matching",
+             "Marinade bond": "A bond has no pool or pool matching", "Validator LST": "An LST has no pool matching"}
 AMOUNTS = ("exposure", "direct_active", "pool_total", "matching_target", "matching_active")
 COVERAGE = ("manual estimate", "historical record", "confirmed absent", "missing history",
             "retrieval failed", "unsupported integration")
-DEFAULT_SELECTION = dict(providers=["Vault"], direct=True, pool_matching=False, sfdp=False)
-ALL_STAKE_SELECTION = dict(providers=PROVIDERS, direct=True, pool_matching=True, sfdp=True)
+DEFAULT_SELECTION = dict(providers=["Vault"], direct=True, pool_matching=False, sfdp=False, marinade=False)
+ALL_STAKE_SELECTION = dict(providers=PROVIDERS, direct=True, pool_matching=True, sfdp=True, marinade=True)
 # The archived awards in this period could not be reproduced from the published flags alone.
 VAULT_LEADERS_GAP = range(1001, 1052)
 TRACED = "wallet estimate"
@@ -33,6 +35,9 @@ ESTIMATE_BASIS = {
     "JPool": ("No JSOL directed here and no JPool history counts as zero",),
     "Native": ("Stake accounts you control today, dated by activation and deactivation",
                "Today’s amount, so earlier epochs include later rewards", "Accounts closed earlier aren’t seen"),
+    "Validator LST": ("Tokens held in your wallets for the whole epoch",
+                      "Valued at the pool’s SOL-per-token rate, interpolated between readable epochs",
+                      *_POOL_CAP, "Tokens outside your wallets aren’t seen"),
 }
 
 
@@ -51,9 +56,13 @@ def _records(root, vote, epoch):
 
 def save_observation(root, vote, row):
     """Replace a wallet's reconciled epoch total. Binding and portfolio legs share underlying position IDs."""
-    provider, epoch, wallet = row["provider"], integer(row["epoch"]), public_key(row["wallet"])
+    provider, epoch = row["provider"], integer(row["epoch"])
     require(provider in MANUAL_PROVIDERS, "Select a supported manual provider")
-    require(wallet in {w["address"] for w in wallets(root, vote)}, "Register this wallet first")
+    # The bond belongs to the vote account: its records use the "validator" key and need no wallet.
+    bond = provider == "Marinade bond"
+    wallet = row["wallet"] if bond else public_key(row["wallet"])
+    require(wallet == "validator" or not bond, "Record the bond for the validator, not a wallet")
+    require(bond or wallet in {w["address"] for w in wallets(root, vote)}, "Register this wallet first")
     coverage = row["coverage"]
     require(coverage in COVERAGE, "Choose historical coverage")
     evidence = row.get("evidence", "").strip()
@@ -72,9 +81,9 @@ def save_observation(root, vote, row):
     else:
         require(bool(ids), "Supply the underlying stake account or position identifiers")
         require(any(v is not None for v in amounts.values()), "Enter a supported historical amount")
-    if provider == "Native":
-        require(not amounts["matching_target"] and not amounts["matching_active"] and amounts["pool_total"] is None,
-                "Native stake has no pool allocation or pool matching")
+    if provider in UNMATCHED:
+        require(not amounts["matching_target"] and not amounts["matching_active"]
+                and (provider == "Validator LST" or amounts["pool_total"] is None), UNMATCHED[provider])
         amounts.update(matching_target=0, matching_active=0)
     require(amounts["pool_total"] is None or sum(amounts[k] or 0 for k in ("direct_active", "matching_active"))
             <= amounts["pool_total"], "Attributed active stake exceeds the pool delegation")
@@ -155,7 +164,7 @@ def provider_report(name, records, stake, start, end, allocation=None, traced=No
         else:
             included.append(row)
     summary = {k: _sum([r.get(k) for r in included]) if rows else None for k in AMOUNTS if k != "pool_total"}
-    if name == "Native":
+    if name in UNMATCHED:
         summary.update(matching_target=0, matching_active=0)
     pool = _one_total(totals)
     conflict = bool(totals) and pool is None
@@ -481,17 +490,21 @@ def combined_history(root, profile, history, reports, *, covered_only=True):
     restores the strict rule in which any unknown selected amount makes the total unknown."""
     from .practical_sfdp import calculate_sfdp, read_sfdp
     from .practical_pool_sources import jpool_epoch_observation
+    from .practical_stake_extra import EXTRA_PROVIDERS, bond_period, extra_reports, lst_period, marinade_matching
     selection = profile.get("stake_selection", DEFAULT_SELECTION)
     vote = profile["vote"]
     traced = wallet_stake_estimates(root, profile, history) if profile.get("estimate_stake_gaps") else {}
+    bonds, lst = bond_period(root, vote, [e["epoch"] for e in history["epochs"]]), lst_period(root, profile, history)
     for entry in history["epochs"]:
         epoch = entry["epoch"]
         stake = reports[epoch]
         records = _records(root, vote, epoch)
         allocation = jpool_epoch_observation(root, vote, epoch)
-        stake["providers"] = {p: provider_report(p, records, stake, utc(entry["start"]), utc(entry["end"]),
+        start, end = utc(entry["start"]), utc(entry["end"])
+        stake["providers"] = {p: provider_report(p, records, stake, start, end,
                                                 allocation if p == "JPool" else None, traced.get(epoch, {}).get(p))
-                              for p in PROVIDERS}
+                              for p in PROVIDERS if p not in EXTRA_PROVIDERS}
+        stake["providers"].update(extra_reports(records, stake, start, end, bonds[epoch], lst, epoch))
     if profile.get("estimate_stake_gaps"):
         _estimate_gaps(reports)
         _estimate_vault_leaders_gap(reports)
@@ -551,11 +564,17 @@ def combined_history(root, profile, history, reports, *, covered_only=True):
                                            active_target=reports[lag_epoch]["sfdp"])
         include_match = selection["sfdp"] and selection["providers"] and (selection["direct"] or selection["pool_matching"])
         foundation = stake["sfdp"]["dependent_active_lamports"] if include_match else 0
-        combined = _sum([stake["removed_external_lamports"], 0 if covered_only and foundation is None else foundation])
+        # Marinade matching comes after SFDP and does not feed back into it.
+        stake["marinade"] = None
+        marinade = (marinade_matching(root, profile, stake, epoch, covered_only=covered_only)
+                    if selection.get("marinade", False) else 0)
+        combined = _sum([stake["removed_external_lamports"],
+                         *(0 if covered_only and v is None else v for v in (foundation, marinade))])
         total = stake["validator_active_lamports"]
         if combined is not None and total is not None and combined > total:
             stake["issues"].append("Selected active tranches exceed the validator total")
             combined = None
-        stake.update(selected_sfdp_lamports=foundation, combined_active_lamports=combined,
+        stake.update(selected_sfdp_lamports=foundation, selected_marinade_lamports=marinade,
+                     combined_active_lamports=combined,
                      combined_active_pct=_ratio(combined, total))
     return reports
