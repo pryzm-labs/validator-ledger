@@ -197,7 +197,7 @@ Leveraged staking positions on Kamino are tracked on **Your stake → Kamino**, 
 - **Discovery** finds Multiply positions for your registered wallets. **Include & load history** includes a position at a 100% share for the dates you owned the wallet. Advanced settings can limit the share by date or add a position that was not found.
 - **Monthly profit and loss** is the change in Kamino's cumulative figure between UTC month ends. Each boundary uses the last observation within one day before it. A transaction exactly at midnight belongs to the new month. A missing mark leaves the month open; you can enter a supported amount for the interval instead.
 - **Pricing.** Kamino values staking tokens at market price or at their staking rate. Your choice applies to every position.
-- **Capital analysis** is optional. It shows validator results in SOL, converting costs and operator time at the month-end SOL/USD price, and adds your allocated Kamino result once. A "without capital" comparison removes your stake's estimated earnings and adds back any costs you record as ones that would stop.
+- **Capital analysis** is optional. It shows validator results in SOL, converting costs and operator time at the month-end SOL/USD price, and adds your allocated Kamino result once. A deposit taken from a confirmed Phase bond counts the bond's own SOL instead, so a bond refunded at another price costs only its fees; a deposit you type converts at the month-end price like other costs. A "without capital" comparison removes your stake's estimated earnings and adds back any costs you record as ones that would stop.
 
 ## Limits
 

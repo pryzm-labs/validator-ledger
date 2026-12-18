@@ -15,7 +15,7 @@ from .amounts import require
 from .claims import public_key
 from .dashboard_profile import save_json
 from .evidence import checked_blob, child
-from .phase_bonds import PROGRAM, bond_events, bond_filters, decode_bond
+from .phase_bonds import PROGRAM, bond_events, bond_filters, classify, decode_bond
 from .practical_directed_history import PARSE_ERRORS, RPC_ERRORS, _block_date, _rpc, _signature
 from .practical_stake import wallets
 
@@ -25,7 +25,9 @@ BOND_READS = 20     # transactions read per bond per fetch
 BOND_TRIES = 3      # reads of one transaction before it is recorded as unreadable
 TX_OPTIONS = dict(encoding="jsonParsed", commitment="finalized", maxSupportedTransactionVersion=0)
 UNIT = Decimal(10**9)
-_STATE, _CHOICES = "phase-bonds.json", "choices.json"
+_STATE, _CHOICES, _CHECK = "phase-bonds.json", "choices.json", "check.json"
+NOT_READ = "The chain couldn’t be read"
+INCOMPLETE = "Some bond transactions are still to be read"
 
 
 def _now():
@@ -47,9 +49,33 @@ class DamagedSave(ValueError):
         super().__init__(f"The saved file {name} couldn’t be read")
 
 
+def _home(root, vote):
+    """The bond folder's path, without creating it."""
+    return Path(root).expanduser() / "practical-stake" / public_key(vote) / "phase-bonds"
+
+
 def saved(root, vote):
     """Whether a capture has saved bond state, checked without creating any folder."""
-    return (Path(root).expanduser() / "practical-stake" / public_key(vote) / "phase-bonds" / _STATE).exists()
+    return (_home(root, vote) / _STATE).exists()
+
+
+def _checked(root, vote, started, problem=""):
+    """Record when the last check ran and whether it worked. No amounts: only the time and the problem."""
+    save_json(child(_dir(root, vote), _CHECK), dict(checked_utc=started, ok=not problem, problem=problem))
+
+
+def last_check(root, vote):
+    """The last check's record, or None before the first. A damaged record raises DamagedSave."""
+    path = _home(root, vote) / _CHECK
+    if not path.exists():
+        return None
+    try:
+        check = json.loads(path.read_text(encoding="utf-8"))
+        require(isinstance(check, dict) and type(check.get("ok")) is bool and isinstance(check.get("problem"), str),
+                "Invalid check record")
+    except (OSError, ValueError) as exc:
+        raise DamagedSave(_CHECK) from exc
+    return check
 
 
 def _load(root, vote):
@@ -91,18 +117,19 @@ def _lookup(raw, archive, identity, call):
 
 def _scan(raw, archive, bond, call):
     """Queue the bond account's new successful transactions. True once the scan reached the oldest."""
-    before, top = None, None
+    before, top, position = None, None, 0
     for _ in range(BOND_PAGES):
         options = dict(commitment="finalized", limit=PAGE_SIZE, **({"until": bond["newest"]} if bond["newest"] else {}),
                        **({"before": before} if before else {}))
         rows, _ = call(raw, archive, "getSignaturesForAddress", [bond["account"], options])
         require(isinstance(rows, list) and len(rows) <= PAGE_SIZE, "Invalid signature page")
         for row in rows:
-            signature = _signature(row["signature"])
+            signature, position = _signature(row["signature"]), position + 1   # newest first: a higher one is older
             if row["err"] is None and signature not in bond["read"] and signature not in bond["unreadable"]:
                 require(type(row["slot"]) is int and (row["blockTime"] is None or type(row["blockTime"]) is int),
                         "Invalid signature row")
-                bond["pending"].setdefault(signature, dict(slot=row["slot"], at=row["blockTime"], attempts=0))
+                bond["pending"].setdefault(signature, dict(slot=row["slot"], at=row["blockTime"], attempts=0,
+                                                                position=position))
         top = top or (rows[0]["signature"] if rows else None)
         if len(rows) < PAGE_SIZE:
             bond["newest"] = top or bond["newest"]
@@ -126,7 +153,8 @@ def _read(raw, archive, bond, call):
             if pending[signature]["attempts"] >= BOND_TRIES:   # given up: its month's deposit stays unknown
                 bond["unreadable"][signature] = pending.pop(signature)
             continue
-        bond["events"] += [dict(e, evidence=digest) for e in events]
+        order = dict(slot=pending[signature]["slot"], position=pending[signature].get("position", 0))
+        bond["events"] += [dict(e, evidence=digest, **order) for e in events]
         bond["read"].append(signature)
         del pending[signature]
 
@@ -140,24 +168,26 @@ def capture_bonds(root, profile, history, *, call=_rpc):
     try:
         state = _load(root, vote) or dict(vote=vote, bonds={}, sources=[], checked_utc=None)
     except DamagedSave as exc:   # left as it is and named; the rest of the fetch goes on
+        _checked(root, vote, started, str(exc))
         return dict(found=0, unchecked=True, problem=str(exc))
     try:
         found = {}
         for identity in _identities(root, profile, history):
             found.update(_lookup(raw, archive, identity, call))
     except RPC_ERRORS:
+        _checked(root, vote, started, NOT_READ)
         return dict(found=len(state["bonds"]), unchecked=True)
     for account, bond in found.items():   # a closed bond is no longer listed but keeps its saved row
         saved = state["bonds"].get(account)
         state["bonds"][account] = dict(saved or dict(account=account, events=[], read=[], pending={}, unreadable={},
                                                      newest=None, checked_utc=None), **bond)
-    unchecked = False
+    unchecked, problem = False, ""
     for bond in state["bonds"].values():
         try:
             complete = _scan(raw, archive, bond, call)
             _read(raw, archive, bond, call)
         except RPC_ERRORS:
-            complete = False
+            complete, problem = False, NOT_READ
         if complete and not bond["pending"]:
             bond["checked_utc"] = started
         if not (complete and not bond["pending"]) or bond["unreadable"]:
@@ -165,6 +195,7 @@ def capture_bonds(root, profile, history, *, call=_rpc):
     state["sources"] += archive
     state["checked_utc"] = None if unchecked else started
     _store(root, vote, state)
+    _checked(root, vote, started, (problem or INCOMPLETE) if unchecked else "")
     return dict(found=len(state["bonds"]), unchecked=unchecked)
 
 
@@ -198,13 +229,14 @@ def bonds(root, vote):
     choices, registry = _choices(root, vote), wallets(root, vote)
     rows = []
     for bond in sorted(_load(root, vote).get("bonds", {}).values(), key=lambda b: b["account"]):
-        events = sorted(bond["events"], key=lambda e: e["at"])
+        events = classify(bond["events"])
         posted = [e["at"] for e in events if e["kind"] == "posted"]
         choice = choices.get(bond["account"])
         status = ("confirmed" if choice is True else "rejected" if choice is False
                   else "confirmed" if posted and _owned(registry, bond["wallet"], posted[0]) else "unconfirmed")
         rows.append(dict(account=bond["account"], wallet=bond["wallet"], identity=bond["identity"],
-                         tokens=bond["tokens"], events=events, status=status, checked_utc=bond["checked_utc"],
+                         tokens=bond["tokens"], events=events, status=status, choice=choice,
+                         checked_utc=bond["checked_utc"],
                          pending=[r["at"] for r in bond["pending"].values()],
                          unreadable=[r["at"] for r in bond["unreadable"].values()]))
     return rows
@@ -244,7 +276,9 @@ def bond_usd_by_month(root, profile, hourly):
             if event["elsewhere"]:
                 continue
             price, left = price_at(event["at"]), event["lamports"]
-            if event["kind"] == "posted":
+            if event["kind"] == "unrecognised":   # never counted: its month is unknown
+                usd = None
+            elif event["kind"] == "posted":
                 lots.append([left, price])
                 usd = _usd(left, price)
             else:
@@ -265,3 +299,41 @@ def bond_usd_by_month(root, profile, hourly):
             hit = period if stamp is None else {_block_date(stamp).strftime("%Y-%m")} & period
             result.update(dict.fromkeys(hit))
     return result
+
+
+def bond_lamports_by_month(root, profile):
+    """Confirmed bonds' lamports per month in the period: postings out positive, refunds to the wallet negative.
+
+    A refund paid elsewhere counts nothing; an unrecognised transaction or one not yet read leaves its month None."""
+    vote, period, result = profile["vote"], set(months(profile["start_month"], profile["end_month"])), {}
+    if not saved(root, vote):
+        return result
+    for bond in bonds(root, vote):
+        if bond["status"] != "confirmed":
+            continue
+        for event in bond["events"]:
+            month = _block_date(event["at"]).strftime("%Y-%m")
+            if event["elsewhere"] or month not in period:
+                continue
+            amount = None if event["kind"] == "unrecognised" else \
+                event["lamports"] if event["kind"] == "posted" else -event["lamports"]
+            so_far = result.get(month, 0)
+            result[month] = None if amount is None or so_far is None else so_far + amount
+        for stamp in bond["pending"] + bond["unreadable"]:
+            hit = period if stamp is None else {_block_date(stamp).strftime("%Y-%m")} & period
+            result.update(dict.fromkeys(hit))
+    return result
+
+
+def receipt(root, vote):
+    """What a statement receipt pins of the bonds: the saved evidence and the operator's choices. None before a
+    capture; a damaged file is named, so the receipt still differs from a sound one."""
+    pointer = _home(root, vote) / _STATE
+    if not pointer.exists():
+        return None
+    try:
+        return dict(evidence=json.loads(pointer.read_bytes())["evidence"], choices=_choices(root, vote))
+    except DamagedSave as exc:
+        return dict(damaged=str(exc))
+    except (OSError, ValueError, KeyError, TypeError):
+        return dict(damaged=str(DamagedSave()))

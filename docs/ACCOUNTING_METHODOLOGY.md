@@ -102,18 +102,20 @@ Refundable deposits (USD) is a monthly cost with its own rules.
 - It is never a recurring value. It belongs to the month you enter it in.
 - A month's own entry, including `0`, replaces a Phase bond's figure for that month.
 - It counts in Expenses, Operating PnL and PnL after operator time in every view.
-- It is not counted in the break-even figures, or in the invoice total the Capital page uses.
+- It is not counted in the break-even figures, or in the invoice total the Capital page uses. The Capital page's SOL results count a Phase bond's own SOL in its months, not its USD figure converted at the month's price.
 - The expense breakdown shows a Refundable deposits column only when a month has one, and the monthly and annual downloads include it.
 
 **Phase bonds.** Each fetch looks for Phase Delegation bonds registered to any identity your validator used in the period. A found bond appears as a notice on the Monthly ledger asking "Count it as a refundable deposit?". It counts only once you choose "It's mine", or when its funding wallet is registered on **Your stake → Wallets** with ownership dates that cover the posting. An unconfirmed bond changes no result; its months carry the note "Phase bond found, not confirmed".
 
-The amount of a posting or refund is the funding wallet's whole SOL change in that transaction, network fee included. A posting is valued at the SOL/USD hourly close for its hour. A refund is valued at the posting's price up to the amount posted, and any excess at the price for the refund's hour. If a price is missing, that month's deposit, and so its operating result, is unknown and the missing price is named.
+The amount of a posting or refund is the funding wallet's whole SOL change in that transaction, network fee included. Only the bond's first transaction in which the bond program lowers the funding wallet's SOL is its posting. A transaction that raises the wallet's SOL is a refund. A posting is valued at the SOL/USD hourly close for its hour. A refund is valued at the posting's price up to the amount posted, and any excess at the price for the refund's hour. If a price is missing, that month's deposit, and so its operating result, is unknown and the missing price is named.
 
 Limits:
 
 - A bond that was dissolved and closed before the app first saw it can't be found, because the chain lists only open bonds. Enter it by hand in that month's Refundable deposits.
 - A refund paid to a wallet other than the one that posted the bond isn't counted automatically. The notice says so, and you can enter it by hand.
 - The rule for spotting such a refund comes from how the program is designed, not from a large sample of real refunds.
+- Any later transaction that lowers the funding wallet's SOL by more than its fee is not recognised. It is never counted as a second posting. For a confirmed bond it leaves its month unknown, with the note "Phase bond transaction not recognised"; enter that month by hand if you know the figure.
+- These rules come from how the program is designed and haven't been checked against a large sample of real bond transactions, so they leave a month unknown rather than guess.
 - A refund not yet read, or a transaction that can't be read after three tries, leaves its month unknown, not zero.
 
 ### Recurring values

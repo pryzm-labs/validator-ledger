@@ -159,7 +159,9 @@ def _month_fixings(history):
     return result
 
 
-def _validator_returns_sol(actual, fixing, kamino):
+def _validator_returns_sol(actual, fixing, kamino, bond_lamports=0):
+    """SOL figures at the month's rate. A deposit taken from a Phase bond counts the bond's own lamports instead, so a
+    bond refunded at another price costs only what the wallet really lost."""
     rate = (fixing or {}).get("usd_per_sol")
     net = Decimal(actual["net"]) / SOL if actual["net"] is not None else None
     expenses = actual["known_expenses_usd"] if not actual["missing_expenses"] else None
@@ -168,7 +170,14 @@ def _validator_returns_sol(actual, fixing, kamino):
         if cost == 0:
             return Decimal(0)
         return cost / rate if cost is not None and rate is not None else None
-    operating = model.subtract(net, sol_cost(expenses))
+    if actual.get("deposit_source") == "bond":
+        others = [k for k in actual["missing_expenses"] if k != "deposits_usd"]
+        rest = None if others else actual["known_expenses_usd"] - (actual["deposits_usd"] or 0)
+        bond = None if bond_lamports is None else Decimal(bond_lamports) / SOL
+        cost = model.complete_sum((sol_cost(rest), bond))
+    else:
+        cost = sol_cost(expenses)
+    operating = model.subtract(net, cost)
     economic = model.subtract(operating, sol_cost(labor))
     return dict(operating_surplus_sol=operating, economic_profit_sol=economic,
                 combined_return_sol=model.complete_sum((economic, kamino)), cost_fixing=fixing)
@@ -183,6 +192,15 @@ def _current_summary(capture):
     return dict({key: capture.get(key) for key in keys},
                 latest_pnl_sol=model.decimal_or_none(summary.get("pnl_sol")) if trusted else None,
                 latest_pnl_at=capture.get("sources", {}).get("summary", {}).get("utc") if trusted else None)
+
+
+def _bond_lamports(root, profile):
+    """Confirmed Phase bonds' lamports per month; none when a saved bond file can't be read (the statement names it)."""
+    from .practical_phase_bonds import DamagedSave, bond_lamports_by_month
+    try:
+        return bond_lamports_by_month(root, profile)
+    except DamagedSave:
+        return {}
 
 
 def performance(root, profile, history, *, reports=None, baseline=None, include_attribution=True):
@@ -200,6 +218,7 @@ def performance(root, profile, history, *, reports=None, baseline=None, include_
         adjusted = {r["month"]: r for r in model.statement(root, profile, history, "E", reports)}
     selection = profile.get("stake_selection", DEFAULT_SELECTION)
     fixings = _month_fixings(history)
+    bond_lamports = _bond_lamports(root, profile)
     rows, details = [], []
     for actual in baseline:
         month = actual["month"]
@@ -214,7 +233,8 @@ def performance(root, profile, history, *, reports=None, baseline=None, include_
         for k in (*PNL, "allocated_pnl_sol", "allocated_pnl_usd", *BALANCES):
             group = closing if k in BALANCES else parts
             row[k] = model.complete_sum(d.get(k) for d in group) if group or not selected else Decimal(0)
-        row.update(_validator_returns_sol(actual, fixings.get(month), row["allocated_pnl_sol"]))
+        row.update(_validator_returns_sol(actual, fixings.get(month), row["allocated_pnl_sol"],
+                                          bond_lamports.get(month, 0)))
         rows.append(row)
         if not include_attribution:
             continue

@@ -113,9 +113,12 @@ def test_a_posting_and_its_refund_are_the_funding_wallets_whole_change():
         kind="posted", lamports=24_999_617_613, at=at(5), signature=signature("post"), elsewhere=False)]
     assert phase_bonds.bond_events(refund, BOND, WALLET) == [dict(
         kind="returned", lamports=24_835_062_915, at=at(10, month=11), signature=signature("refund"), elsewhere=False)]
-    # Another program, or this program without the bond's account, is not a bond event.
-    assert phase_bonds.bond_events(bond_tx(signature("x"), at(5), -SOL, program=OTHER), BOND, WALLET) == []
-    assert phase_bonds.bond_events(bond_tx(signature("y"), at(5), -SOL, bond=OTHER), BOND, WALLET) == []
+    # Another program, or this program without the bond's account, is never a posting or refund: a wallet loss
+    # there is unrecognised, and a gain is nothing.
+    for other in (dict(program=OTHER), dict(bond=OTHER)):
+        assert [e["kind"] for e in phase_bonds.bond_events(bond_tx(signature("x"), at(5), -SOL, **other), BOND, WALLET)] \
+            == ["unrecognised"]
+        assert phase_bonds.bond_events(bond_tx(signature("y"), at(5), SOL, **other), BOND, WALLET) == []
     # An inner instruction of the program counts as invoking it.
     inner = bond_tx(signature("inner"), at(5), -SOL, program=OTHER)
     inner["meta"]["innerInstructions"] = [dict(index=0, instructions=[dict(programId=PROGRAM, accounts=[BOND])])]
@@ -659,3 +662,147 @@ def test_a_bond_month_that_nets_to_zero_still_names_the_bond(tmp_path, monkeypat
 def unescape_page(body):
     from html import unescape
     return unescape(body.decode())
+
+
+# Classification stays conservative until checked against real bond transactions: only the bond's first wallet loss
+# through the program is the posting. Any other wallet loss is unrecognised: never a second posting, and its month
+# is unknown for a confirmed bond.
+NEW_ACCOUNT = encode58(sha256(b"synthetic new account").digest())
+TOKEN_ACCOUNT = encode58(sha256(b"synthetic wsol token account").digest())
+
+
+def shaped_tx(sig, stamp, changes, *, fee=5000):
+    """A transaction in which the bond program acts on the bond; ``changes`` maps accounts to their lamport change."""
+    keys = [WALLET, BOND, PROGRAM, *[k for k in changes if k not in (WALLET, BOND, PROGRAM)]]
+    pre = [100 * SOL, 2_000_000, 1] + [10 * SOL] * (len(keys) - 3)
+    post = [p + changes.get(k, 0) for k, p in zip(keys, pre)]
+    instruction = dict(programId=PROGRAM, accounts=[WALLET, IDENTITY, BOND])
+    return dict(slot=1, blockTime=stamp, transaction=dict(signatures=[sig], message=dict(
+        accountKeys=[dict(pubkey=k, signer=k == WALLET, writable=True) for k in keys], instructions=[instruction])),
+        meta=dict(err=None, fee=fee, preBalances=pre, postBalances=post, innerInstructions=[]))
+
+
+def confirmed_bond(tmp_path, *later):
+    """A bond posted for 25 SOL on 5 October at 200 USD, then ``later`` transactions, confirmed by its operator."""
+    chain = Chain()
+    chain.add(bond_tx(signature("post"), at(5), -25 * SOL))
+    for tx in later:
+        chain.add(tx)
+    bonds.capture_bonds(tmp_path, PROFILE, HISTORY, call=chain)
+    bonds.save_choice(tmp_path, VOTE, BOND, True)
+    return bonds.bonds(tmp_path, VOTE)[0]
+
+
+def test_a_dissolve_that_also_funds_a_new_account_is_not_a_second_posting(tmp_path):
+    # The refund of 25 SOL arrives, but the wallet also funds a new account with 30 SOL: 5 SOL net out.
+    dissolve = shaped_tx(signature("dissolve"), at(10, month=11), {WALLET: 25 * SOL - 30 * SOL - 5000,
+                                                                    NEW_ACCOUNT: 30 * SOL})
+    bond = confirmed_bond(tmp_path, dissolve)
+    assert [(e["kind"], e["signature"]) for e in bond["events"]] == [
+        ("posted", signature("post")), ("unrecognised", signature("dissolve"))]
+    hourly = prices(p=(at(5), 200), r=(at(10, month=11), 300))
+    assert bonds.bond_usd_by_month(tmp_path, PROFILE, hourly) == {"2026-10": D("5000"), "2026-11": None}
+    assert bonds.bond_lamports_by_month(tmp_path, PROFILE) == {"2026-10": 25 * SOL, "2026-11": None}
+
+
+def test_an_exit_whose_swap_leaves_wsol_in_a_token_account_is_unrecognised(tmp_path):
+    # The exit swaps into wSOL that lands in a new token account: the wallet pays its rent and gains no lamports.
+    rent = 2_039_280
+    exit_tx = shaped_tx(signature("exit"), at(10, month=11), {WALLET: -rent - 5000, TOKEN_ACCOUNT: 25 * SOL + rent})
+    [raw] = phase_bonds.bond_events(exit_tx, BOND, WALLET)
+    assert raw["elsewhere"] is False   # the wallet lost more than its fee: not a refund paid elsewhere
+    bond = confirmed_bond(tmp_path, exit_tx)
+    assert [e["kind"] for e in bond["events"]] == ["posted", "unrecognised"]
+    hourly = prices(p=(at(5), 200), r=(at(10, month=11), 300))
+    assert bonds.bond_usd_by_month(tmp_path, PROFILE, hourly) == {"2026-10": D("5000"), "2026-11": None}
+
+
+def test_a_clean_refund_counts_back_at_the_posting_price(tmp_path):
+    refund = shaped_tx(signature("refund"), at(10, month=11), {WALLET: 25 * SOL - 5000})
+    bond = confirmed_bond(tmp_path, refund)
+    assert [(e["kind"], e["lamports"]) for e in bond["events"]] == [("posted", 25 * SOL), ("returned", 25 * SOL - 5000)]
+    hourly = prices(p=(at(5), 200), r=(at(10, month=11), 300))
+    # 24.999995 SOL back at the posting price of 200 USD.
+    assert bonds.bond_usd_by_month(tmp_path, PROFILE, hourly) == {"2026-10": D("5000"), "2026-11": D("-4999.999")}
+    assert bonds.bond_lamports_by_month(tmp_path, PROFILE) == {"2026-10": 25 * SOL, "2026-11": -(25 * SOL - 5000)}
+
+
+def test_a_later_wallet_loss_without_the_program_is_unrecognised():
+    tx = bond_tx(signature("x"), at(5), -SOL, program=OTHER)
+    assert [e["kind"] for e in phase_bonds.bond_events(tx, BOND, WALLET)] == ["unrecognised"]
+    # A loss of the fee alone is nothing.
+    assert phase_bonds.bond_events(bond_tx(signature("y"), at(5), -5000, program=OTHER), BOND, WALLET) == []
+
+
+def test_the_posting_is_the_first_in_history_order_when_block_times_tie(tmp_path):
+    # Same block time: the signature history lists the newer first, so the first one added is the older.
+    chain = Chain()
+    chain.add(bond_tx(signature("first"), at(5), -25 * SOL))
+    chain.add(bond_tx(signature("second"), at(5), -7 * SOL))
+    bonds.capture_bonds(tmp_path, PROFILE, HISTORY, call=chain)
+    events = bonds.bonds(tmp_path, VOTE)[0]["events"]
+    assert [(e["kind"], e["lamports"]) for e in events] == [("posted", 25 * SOL), ("unrecognised", 7 * SOL)]
+
+
+def test_bond_lamports_count_confirmed_bonds_in_the_period_only(tmp_path):
+    chain = Chain()
+    posted_and_returned(chain, refund=25 * SOL)
+    bonds.capture_bonds(tmp_path, PROFILE, HISTORY, call=chain)
+    assert bonds.bond_lamports_by_month(tmp_path, PROFILE) == {}   # not confirmed
+    bonds.save_choice(tmp_path, VOTE, BOND, True)
+    assert bonds.bond_lamports_by_month(tmp_path, dict(PROFILE, start_month="2026-11")) == {"2026-11": -25 * SOL}
+    assert bonds.bond_lamports_by_month(tmp_path / "empty", PROFILE) == {}
+
+
+def test_the_sol_return_counts_a_refunded_bond_as_its_lamports_not_its_usd(tmp_path, monkeypatch):
+    from validator_ledger import practical_capital as capital
+    from validator_ledger import practical_finance as finance
+    from validator_ledger import practical_market_prices
+    from validator_ledger import practical_statement as model
+
+    # 25 SOL put up with a 5,000 lamport fee in October at 200 USD, 25 SOL back less the fee in November at 300 USD.
+    chain = Chain()
+    chain.add(bond_tx(signature("post"), at(5), -(25 * SOL + 5000)))
+    chain.add(bond_tx(signature("refund"), at(10, month=11), 25 * SOL - 5000))
+    bonds.capture_bonds(tmp_path, PROFILE, HISTORY, call=chain)
+    bonds.save_choice(tmp_path, VOTE, BOND, True)
+    monkeypatch.setattr(practical_market_prices, "snapshot", lambda root, first, last: dict(
+        hourly=prices(p=(at(5), 200), r=(at(10, month=11), 300)), coverage=[], checkpoints={}))
+    for month in ("2026-10", "2026-11"):
+        finance.save_month(tmp_path, dict(month=month, mainnet_usd="100", testnet_usd="0", management_usd="0",
+                                          rpc_software_usd="0", other_usd="0"))
+    rows = [dict(r, net=10 * SOL) for r in model.statement(tmp_path, PROFILE, model.revenue(tmp_path, PROFILE))]
+    assert [(r["deposits_usd"], r["deposit_source"]) for r in rows] == [(D("5000.001"), "bond"), (D("-4999.999"), "bond")]
+
+    def close(month, price):
+        stamp = int(datetime(2026, int(month[5:]), 28, tzinfo=timezone.utc).timestamp())
+        return {"SOL": dict(observed_at=stamp, price=price, status="observed", method="Close")}
+
+    history = dict(epochs=[], market_prices=dict(checkpoints={"2026-10": close("2026-10", "200"),
+                                                              "2026-11": close("2026-11", "300")}))
+    october, november = capital.performance(tmp_path, PROFILE, history, baseline=rows,
+                                            include_attribution=False)["months"]
+    # The other costs convert at each month's rate; the bond counts its own lamports.
+    assert october["operating_surplus_sol"] == 10 - D(100) / 200 - D("25.000005")
+    assert november["operating_surplus_sol"] == 10 - D(100) / 300 + D("24.999995")
+    # Over the two months the bond costs its fees only, not the 8.33 SOL its USD figures would convert to.
+    bond_effect = (october["operating_surplus_sol"] + november["operating_surplus_sol"]) - (20 - D(100) / 200 - D(100) / 300)
+    assert bond_effect == D("-0.00001")
+
+
+def test_the_sol_return_keeps_an_unknown_bond_month_unknown_and_a_typed_deposit_in_usd():
+    from validator_ledger import practical_capital as capital
+
+    fixing = dict(usd_per_sol=D(200))
+    bond_month = dict(net=10 * SOL, known_expenses_usd=D(5100), missing_expenses=[], labor_value_usd=None,
+                      deposits_usd=D(5000), deposit_source="bond")
+    assert capital._validator_returns_sol(bond_month, fixing, None, bond_lamports=None)["operating_surplus_sol"] is None
+    assert capital._validator_returns_sol(bond_month, fixing, None, bond_lamports=25 * SOL)["operating_surplus_sol"] \
+        == 10 - D("0.5") - 25
+    # An unpriced bond month whose lamports are known still has a SOL figure.
+    unpriced = dict(bond_month, known_expenses_usd=D(100), deposits_usd=None, missing_expenses=["deposits_usd"])
+    assert capital._validator_returns_sol(unpriced, fixing, None, bond_lamports=25 * SOL)["operating_surplus_sol"] \
+        == 10 - D("0.5") - 25
+    typed = dict(bond_month, deposit_source="entered")
+    assert capital._validator_returns_sol(typed, fixing, None, bond_lamports=25 * SOL)["operating_surplus_sol"] \
+        == 10 - D(5100) / 200

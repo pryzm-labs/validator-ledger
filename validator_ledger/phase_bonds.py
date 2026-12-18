@@ -36,12 +36,13 @@ def _lamports(values, count):
 
 
 def bond_events(tx, bond, wallet):
-    """The wallet's whole lamport change, fee included, in a transaction that has the bond program act on ``bond``.
+    """The funding wallet's whole lamport change, fee included, in one transaction from the bond account's history.
 
-    A loss beyond the fee is a posting; a gain is a refund. When the wallet gains nothing and pays at most the fee
-    while other accounts gain, the refund went elsewhere: it is marked and not the wallet's money."""
-    if not any(ix.get("programId") == PROGRAM and bond in ix.get("accounts", ()) for ix in _instructions(tx)):
-        return []
+    With the bond program acting on ``bond``, a loss beyond the fee is a posting and a gain is a refund. When the
+    wallet takes part, gains nothing and pays at most the fee while another account gains, the refund went elsewhere:
+    it is marked and not the wallet's money. A loss beyond the fee without the program is unrecognised, and
+    ``classify`` keeps only a bond's first posting as one."""
+    acts = any(ix.get("programId") == PROGRAM and bond in ix.get("accounts", ()) for ix in _instructions(tx))
     keys = [k["pubkey"] if isinstance(k, dict) else k for k in tx["transaction"]["message"]["accountKeys"]]
     meta = tx["meta"]
     pre, post = _lamports(meta["preBalances"], len(keys)), _lamports(meta["postBalances"], len(keys))
@@ -50,12 +51,22 @@ def bond_events(tx, bond, wallet):
     change = post[keys.index(wallet)] - pre[keys.index(wallet)] if wallet in keys else 0
     event = dict(at=tx["blockTime"], signature=tx["transaction"]["signatures"][0], elsewhere=False)
     require(type(event["at"]) is int and event["at"] >= 0, "Invalid transaction block time")
+    if change < -fee:
+        return [dict(event, kind="posted" if acts else "unrecognised", lamports=-change)]
+    if not acts:
+        return []
     if change > 0:
         return [dict(event, kind="returned", lamports=change)]
-    if change < -fee:
-        return [dict(event, kind="posted", lamports=-change)]
     if wallet not in keys:   # a transaction the funding wallet took no part in, such as a crank
         return []
     programs = {ix.get("programId") for ix in _instructions(tx)}
     paid = sum(b - a for k, a, b in zip(keys, pre, post) if b > a and k not in (wallet, bond) and k not in programs)
     return [dict(event, kind="returned", lamports=paid, elsewhere=True)] if paid else []
+
+
+def classify(events):
+    """A bond's events in time order, ties in the order of its history. Only the first posting stays one: any later
+    wallet loss is unrecognised, so its amount is never counted as a second posting."""
+    ordered = sorted(events, key=lambda e: (e["at"], e.get("slot", 0), -e.get("position", 0)))
+    first = next((i for i, e in enumerate(ordered) if e["kind"] == "posted"), None)
+    return [dict(e, kind="unrecognised") if e["kind"] == "posted" and i != first else e for i, e in enumerate(ordered)]
