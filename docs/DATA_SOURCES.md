@@ -105,15 +105,15 @@ These reads run only after you add a pool on **Your stake → Wallets → Liquid
 - **The pool.** `getAccountInfo` reads the pool account and its list of validators when you add it and again on each fetch, so a pool that starts staking with other validators is noticed. It also reads the pool's stake account for your validator.
 - **The pool's stake on your validator.** `getInflationReward` on that stake account gives its balance after each epoch's reward. Each pool takes one request per epoch. Requests are spaced at least 0.3 seconds apart, and a rate-limited request is retried after 2, 4, 8 and 16 seconds. A request that still fails is recorded as failed for that epoch.
 - **SOL per token.** The pool account gives today's rate. Past rates come from the transactions that withdrew SOL from the pool's reserve: up to 10 pages of 1,000 reserve signatures and 60 transactions per fetch, from the period start less one epoch to its end plus one. The next fetch continues where this one stopped.
-- **Your tokens.** For each registered wallet and pool, the signatures and transactions of the wallet's token account for the pool's token: up to 4 pages of 1,000 signatures and 40 transactions per fetch, from the start of your ownership. Later fetches add only newer transactions. A transaction that still can't be read after 3 tries is set aside. Your balance from that transaction to the next readable one is then unknown, and every fetch counts the wallet as a gap.
+- **Your tokens.** For each registered wallet and pool, the signatures and transactions of the wallet's token account for the pool's token: up to 4 pages of 1,000 signatures and 40 transactions per fetch, from the start of your ownership. Later fetches add only newer transactions. A transaction that still can't be read after 3 tries is set aside. A failed connection isn't a try: the transaction waits for the next fetch. Your balance from that transaction to the next readable one is then unknown, and every fetch counts the wallet as a gap.
 
 ### Marinade auction results
 
 - One request to the GitHub Git Trees API (`api.github.com`) lists the whole `auctions` folder. For each epoch the app uses the last auction run for that epoch.
-- For each epoch it needs, and the one before it, the app reads that auction's results and settings from `raw.githubusercontent.com`. Responses are requested compressed and kept exactly as delivered.
+- For each epoch it needs, and the one before it, the app reads that auction's results and settings from `raw.githubusercontent.com`. Responses are requested compressed and kept exactly as delivered. A compressed response from any source that turns out corrupt or cut short is refused and recorded as a failed read, not a crash.
 - A saved auction is read again only when the list shows a newer run for its epoch, or when its settings failed to load. An auction that failed to load, or arrived corrupted, is tried again on the next fetch.
 - If the list can't be read, or GitHub says it was cut short, every epoch still needed counts as a failed fetch. Nothing is treated as zero.
-- Until a fetch has read the whole list, the bond and Marinade matching show as not checked, even if earlier fetches couldn't reach GitHub. The fetch message names those epochs. See [Stake and matching](STAKE_AND_MATCHING.md#marinade-bond).
+- Until a fetch has read the whole list, and found auctions in it, the bond and Marinade matching show as not checked, even if earlier fetches couldn't reach GitHub. The fetch message names those epochs. See [Stake and matching](STAKE_AND_MATCHING.md#marinade-bond).
 
 ### Stake pool fetch steps
 

@@ -225,7 +225,9 @@ def capture_auctions(root, vote, epochs, *, read=None):
     if not wanted:
         return {"saved": 0, "failed": []}
     index_record, folders = _index(raw, read)
-    if folders is not None:
+    if not folders:   # an index listing no auctions at all confirms nothing, like one that couldn't be read
+        folders = None
+    else:
         save_json(child(_dir(root, vote), _CHECKED), index_record)
     saved, failed = 0, []
     for epoch in wanted:

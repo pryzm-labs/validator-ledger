@@ -1,5 +1,6 @@
 """Single-validator liquid staking tokens: pools, rate points and wallet estimates, from synthetic data."""
 import base64
+import gzip
 from functools import partial
 from decimal import Decimal
 from hashlib import sha256
@@ -431,6 +432,37 @@ def test_an_unreadable_token_transaction_is_given_up_and_leaves_only_its_span_un
     assert [result[e]["wallets"] for e in epochs] == [{OWNER: 1_200_000_000}, {}, {}, {OWNER: 2_400_000_000}]
 
 
+def test_network_errors_do_not_use_up_a_token_transactions_tries(tmp_path):
+    chain = Chain()
+    saved_pool(tmp_path, chain)
+    save_wallet(tmp_path, VOTE, dict(address=OWNER, label="Synthetic wallet", ownership_declaration="Synthetic"))
+    history = history_of(900, 901)
+    chain.rewards = {900: 3_000_000_000, 901: 3_000_000_000}
+    lst.capture_pool_history(tmp_path, VOTE, [900, 901], call=chain, pause=lambda s: None)
+    lst.capture_rate_points(tmp_path, VOTE, [900, 901], call=chain)      # today's 1.2 SOL per token only
+    sale = signature("sale")
+    chain.signatures[lst.token_account(OWNER, MINT)] = [dict(signature=sale, slot=901 * SLOTS + 9,
+                                                             blockTime=stamp(4), err=None)]
+    chain.transactions[sale] = token_tx(sale, 901 * SLOTS + 9, 4, 1_000_000_000, 0)
+    replies = ["outage"] * (lst.TOKEN_TRIES + 1) + ["garbled"]
+
+    def flaky(raw, archive, method, params):
+        if method == "getTransaction" and replies:
+            if replies.pop(0) == "outage":
+                raise OSError("connection reset")
+            return dict(slot=params[0]), "digest"       # one garbled reply: a real, counted try
+        return chain(raw, archive, method, params)
+
+    # More failed connections than the tries allowed, then one garbled reply: each fetch is a gap. Only the
+    # garbled reply counts as a try, so the transaction is still pending rather than given up.
+    for _ in range(lst.TOKEN_TRIES + 2):
+        assert lst.capture_wallet_tokens(tmp_path, PROFILE, history, call=flaky) == dict(gaps=1)
+    # Once the connection works the transaction is read: 1 token x 1.2 until the 4th, then none.
+    assert lst.capture_wallet_tokens(tmp_path, PROFILE, history, call=flaky) == dict(gaps=0)
+    result = lst.lst_estimates(tmp_path, PROFILE, history)
+    assert (result[900]["wallets"], result[901]["wallets"]) == ({OWNER: 1_200_000_000}, {OWNER: 0})
+
+
 def test_a_token_balance_that_does_not_chain_leaves_the_wallet_out(tmp_path):
     state = dict(checked_utc="2026-12-01T00:00:00+00:00", pending={}, scan_state="reached start", floor="2026-10-01T00:00:00+00:00", balance=None,
                  transactions={"a": dict(slot=1, timestamp="2026-10-02T00:00:00+00:00", before=1, after=5),
@@ -687,6 +719,17 @@ def test_a_list_that_cannot_be_read_is_a_retrieval_error_and_keeps_the_saved_lis
         lst.refresh_list(tmp_path, VOTE, read=lambda url: (200, b"\xff\xfe not text"))
     assert [r["pool"] for r in lst.saved_list(tmp_path, VOTE)] == [POOL]
 
+
+
+def test_a_corrupt_or_cut_short_compressed_list_is_a_retrieval_error(tmp_path):
+    from test_marinade import corrupt_gzip
+
+    lst.refresh_list(tmp_path, VOTE, read=lambda url: (200, sanctum_text()))
+    # A gzip header over a broken deflate block, and a gzip body cut short: neither may escape as a crash.
+    for body in (corrupt_gzip(sanctum_text()), gzip.compress(sanctum_text())[:-12]):
+        with pytest.raises(OSError, match="liquid staking token list"):
+            lst.refresh_list(tmp_path, VOTE, read=lambda url, body=body: (200, body))
+    assert [r["pool"] for r in lst.saved_list(tmp_path, VOTE)] == [POOL]
 
 @pytest.mark.stake_pool_fetch
 def test_a_malformed_list_is_a_gap_but_a_programming_error_fails_the_fetch(tmp_path, monkeypatch):

@@ -407,7 +407,7 @@ def provider_panel(root, profile, history, reports, registry, query, scans, esti
             kind, how = "uncounted", "not selected"
         note = bullets(lines)
         rows.append([esc(name),
-                     amount(item["direct_active"]), "—" if name in multi.UNMATCHED else amount(item["matching_active"]),
+                     "—" if status == "not checked" else amount(item["direct_active"]), "—" if name in multi.UNMATCHED else amount(item["matching_active"]),
                      "—" if name == "Marinade bond" else amount(item["pool_total"]),
                      (status_label(kind, how) if kind else esc(how)) + (table_note(note) if note else "")])
         directed = traced_sol if traced_sol is not None else item["exposure"]

@@ -412,8 +412,7 @@ def _read_tokens(raw, state, call):
                     and tx["meta"]["err"] is None, "Token transaction mismatch")
             before, after = token_balances(tx, state["account"], state["mint"], state["wallet"])
             timestamp = _block_date(tx["blockTime"]).isoformat()
-        except (OSError, HTTPException):
-            row["attempts"] = row.get("attempts", 0) + 1
+        except (OSError, HTTPException):   # a failed connection isn't a try: the transaction stays pending
             break
         except PARSE_ERRORS:
             row["attempts"] = row.get("attempts", 0) + 1
