@@ -62,7 +62,7 @@ A Marinade bond is SOL you lock with Marinade as a guarantee. It is staked to yo
 
 A validator LST is the token of a stake pool that stakes only with your validator. Tokens in your registered wallets count as your stake.
 
-**Adding a pool.** On **Your stake → Wallets → Liquid staking tokens**, pick a pool listed for your validator or paste a pool address. The list comes from the public Sanctum LST list and appears after the first fetch. The app reads the pool on chain and accepts it only if the pool stakes with this validator alone. A pool that stakes with several validators is refused: it stakes on merit, not because of you, and bSOL, JSOL and vSOL are already covered by SolBlaze, JPool and The Vault. **Remove** takes a pool off the list and keeps its saved evidence.
+**Adding a pool.** On **Your stake → Wallets → Liquid staking tokens**, pick a pool listed for your validator or paste a pool address. The list comes from the public Sanctum LST list and appears after the first fetch. The app reads the pool on chain, which can take up to half a minute, and accepts it only if the pool stakes with this validator alone. A pool that stakes with several validators is refused: it stakes on merit, not because of you, and bSOL, JSOL and vSOL are already covered by SolBlaze, JPool and The Vault. **Remove** takes a pool off the list and keeps its saved evidence.
 
 **Each epoch, for each registered wallet:**
 
@@ -146,7 +146,7 @@ Turn it on with **Marinade matching** on **Your stake → Summary → Providers 
 - **Period.** Marinade allocated matching from auction 817. Earlier epochs have none.
 - **Zero.** The figure is zero when nothing of yours is removed, when the auction doesn't list your validator, when the cap with you is zero, or when Marinade allocated or activated nothing for your validator. "Nothing of yours is removed" needs every amount known: if one is unknown, the auctions decide, and a missing auction leaves the figure unknown.
 - **An estimate.** Like SFDP matching, Marinade matching is always modelled and labelled **Estimated**, whether or not **Estimate historical stake gaps** is on. An epoch where Marinade matched nothing is zero.
-- **Not checked.** Until a fetch has read Marinade's list of auctions, it counts as zero with the note "Marinade matching not checked yet: fetch historical data to check it." After that, a missing auction for the epoch or the one before leaves the figure unknown and the month partial.
+- **Not checked.** Until a fetch has read Marinade's list of auctions, it counts as zero, and the card shows **Not checked** with the note "Marinade matching not checked yet: fetch historical data to check it." After that, a missing auction for the epoch or the one before leaves the figure unknown and the month partial.
 - **No feedback into SFDP.** Removed Marinade matching does not lower the SFDP figure. That would be circular, and the effect is at most half the Marinade figure.
 - **Labels.** The card labels a figure above zero as Estimated. Whenever it shows a figure, it notes that Marinade's allocation rules do not fully match its documentation. It also shows any note or issue for the epoch, such as a missing auction or a published cap that differs from the rule.
 

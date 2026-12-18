@@ -17,8 +17,9 @@ from .practical_directed_estimates import token_balances
 from .practical_directed_history import (ASSOCIATED_TOKEN, PARSE_ERRORS, RPC_ERRORS, TOKEN, _block_date, _rpc,
                                          _signature, wallet_scope)
 from .practical_stake import wallets
-from .stake_pools import (POOL_PROGRAMS, decode_pool, decode_validator_list, find_program_address,
-                          listed_pools, pool_stake_history, stake_account_facts, validator_stake_address)
+from .stake_pools import (EXTENDED, POOL_PROGRAMS, decode_pool, decode_validator_list, find_program_address,
+                          listed_pools, pool_stake_history, rate_at, rate_basis, stake_account_facts,
+                          validator_stake_address, withdraw_sol_rate)
 from .amounts import require
 
 LST_PROVIDER = "Validator LST"
@@ -33,8 +34,6 @@ RECORD, ABSENT, MISSING = "historical record", "confirmed absent", "missing hist
 FAILED, UNSUPPORTED = "retrieval failed", "unsupported integration"
 _WORST_FIRST = (FAILED, MISSING, UNSUPPORTED, RECORD, ABSENT)
 _FINAL = (RECORD, ABSENT)
-EXTENDED = "extended from the nearest point"
-WITHDRAW_SOL = 16
 SLOTS = 432_000          # mainnet epochs have a fixed length and no warm-up
 PAGE_SIZE = 1000
 RATE_PAGES = 10          # reserve signature pages per fetch
@@ -60,13 +59,23 @@ def _raw(root, vote):
     return sources.folder(root, vote, "raw")
 
 
+class DamagedSave(ValueError):
+    """A saved liquid staking file that can't be read. It is left as it is, so a backup can replace it."""
+
+    def __init__(self, name):
+        super().__init__(f"The saved file lst/{name} couldn’t be read")
+
+
 def _load(root, vote, name, scope):
     path = child(_dir(root, vote), name)
     if not path.exists():
         return {}
-    pin = json.loads(path.read_bytes())["evidence"]
-    data = json.loads(checked_blob(_raw(root, vote), None, pin))
-    require(all(data.get(k) == v for k, v in scope.items()), "Liquid staking evidence scope mismatch")
+    try:
+        pin = json.loads(path.read_bytes())["evidence"]
+        data = json.loads(checked_blob(_raw(root, vote), None, pin))
+        require(all(data.get(k) == v for k, v in scope.items()), "Liquid staking evidence scope mismatch")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise DamagedSave(name) from exc
     return data
 
 
@@ -108,11 +117,17 @@ def saved_list(root, vote):
 
 def pools(root, vote):
     path = child(_dir(root, vote), _POOLS)
-    return json.loads(path.read_bytes()) if path.exists() else []
+    try:
+        return json.loads(path.read_bytes()) if path.exists() else []
+    except ValueError as exc:
+        raise DamagedSave(_POOLS) from exc
 
 
 def _account(raw, archive, address, call):
-    result, _ = call(raw, archive, "getAccountInfo", [address, {"encoding": "base64", "commitment": "finalized"}])
+    try:   # a reply that can't be read says nothing about the address: a failed read, not an unsupported pool
+        result, _ = call(raw, archive, "getAccountInfo", [address, {"encoding": "base64", "commitment": "finalized"}])
+    except PARSE_ERRORS as exc:
+        raise OSError("The account reply could not be read") from exc
     value = result.get("value") if isinstance(result, dict) else None
     require(isinstance(value, dict), "Account not found")
     data, encoding = value["data"]
@@ -182,8 +197,10 @@ def _supported(snapshots, epoch):
 
 
 def capture_pool_history(root, vote, epochs, *, call=_rpc, pause=time.sleep):
-    """Read each saved pool's validator list and its stake on this validator for the epochs not yet recorded."""
-    raw, gaps, epochs = _raw(root, vote), 0, sorted(set(epochs))
+    """Read each saved pool's validator list and its stake on this validator for the epochs not yet recorded.
+
+    Returns the pool epochs still without a final record and the pools whose validator list couldn't be read."""
+    raw, gaps, unchecked, epochs = _raw(root, vote), 0, 0, sorted(set(epochs))
     for row in pools(root, vote):
         state = _pool_state(root, vote, row["pool"])
         archive = state["sources"]
@@ -193,8 +210,8 @@ def capture_pool_history(root, vote, epochs, *, call=_rpc, pause=time.sleep):
             last = state["snapshots"][-1] if state["snapshots"] else {}
             if [last.get(k) for k in ("epoch", "validators", "single")] != [snapshot[k] for k in ("epoch", "validators", "single")]:
                 state["snapshots"].append(snapshot)
-        except RPC_ERRORS:
-            pass
+        except RPC_ERRORS:   # the pool may have added validators since: said, while its earlier reading stands
+            unchecked += 1
         address = validator_stake_address(row["pool"], vote, row["validator_seed"], row["program"])
         todo = [e for e in epochs if state["epochs"].get(str(e), {}).get("coverage") not in _FINAL]
         found = {}
@@ -213,47 +230,10 @@ def capture_pool_history(root, vote, epochs, *, call=_rpc, pause=time.sleep):
         state["address"] = address
         gaps += sum(state["epochs"][str(e)]["coverage"] not in _FINAL for e in epochs)
         _store(root, vote, f"pool-{row['pool']}.json", state)
-    return dict(gaps=gaps)
+    return dict(gaps=gaps, unchecked=unchecked)
 
 
 # Rate points
-
-def _token_amount(meta, field, index, mint):
-    rows = [r for r in meta[field] if r["accountIndex"] == index]
-    if not rows:
-        return 0
-    require(len(rows) == 1 and rows[0]["mint"] == mint, "Token account mint changed")
-    return sources.bot_units(rows[0]["uiTokenAmount"]["amount"])
-
-
-def withdraw_sol_rate(tx, pool_row):
-    """SOL per token paid by the one WithdrawSol in a transaction, or None when it can't be read cleanly."""
-    try:
-        meta, message = tx["meta"], tx["transaction"]["message"]
-        if meta["err"] is not None:
-            return None
-        keys = [key["pubkey"] for key in message["accountKeys"]]
-        inner = [i for group in meta.get("innerInstructions") or [] for i in group["instructions"]]
-        calls = [i for i in [*message["instructions"], *inner]
-                 if i.get("programId") == pool_row["program"] and (i.get("accounts") or [None])[0] == pool_row["pool"]]
-        if len(calls) != 1:
-            return None
-        accounts, data = calls[0]["accounts"], decode58(calls[0]["data"])
-        if (len(data) != 9 or data[0] != WITHDRAW_SOL or len(accounts) < 8 or accounts[4] != pool_row["reserve"]
-                or accounts[7] != pool_row["mint"] or accounts[3] == accounts[6]):
-            return None
-        reserve, mint = keys.index(pool_row["reserve"]), pool_row["mint"]
-        paid = meta["preBalances"][reserve] - meta["postBalances"][reserve]
-        user, fees = keys.index(accounts[3]), keys.index(accounts[6])
-        spent = _token_amount(meta, "preTokenBalances", user, mint) - _token_amount(meta, "postTokenBalances", user, mint)
-        fee = _token_amount(meta, "postTokenBalances", fees, mint) - _token_amount(meta, "preTokenBalances", fees, mint)
-        burned = spent - fee
-        if spent != int.from_bytes(data[1:], "little") or fee < 0 or burned <= 0 or paid <= 0:
-            return None
-        return Decimal(paid) / Decimal(burned)
-    except PARSE_ERRORS:
-        return None
-
 
 def _withdraw_point(raw, archive, row, pool_row, call):
     """The WithdrawSol rate in one reserve transaction, or None. Network failures propagate."""
@@ -311,19 +291,6 @@ def rate_points(raw, archive, pool_row, epochs, *, call=_rpc, known=(), scan=Non
     return sorted(points.items())
 
 
-def rate_at(points, epoch):
-    """Linear between points, flat before the first and after the last; None without points."""
-    points = sorted(dict(points).items())
-    if not points:
-        return None
-    if epoch <= points[0][0]:
-        return points[0][1]
-    for (e0, r0), (e1, r1) in zip(points, points[1:]):
-        if epoch <= e1:
-            return r0 + (r1 - r0) * (epoch - e0) / (e1 - e0)
-    return points[-1][1]
-
-
 def capture_rate_points(root, vote, epochs, *, call=_rpc):
     """Extend each saved pool's rate points for the period, carrying the reserve scan on from its saved cursor.
     A pool counts one gap when its reads fail or no exact point lies in the period ± 1 epoch."""
@@ -341,16 +308,6 @@ def capture_rate_points(root, vote, epochs, *, call=_rpc):
         gaps += failed or not any(int(e) in span for e in state["points"])
         _store(root, vote, f"pool-{row['pool']}.json", state)
     return dict(gaps=gaps)
-
-
-def rate_basis(points, epoch):
-    """How ``rate_at`` finds the epoch's rate: "exact", "interpolated" or EXTENDED (flat from the nearest point)."""
-    epochs = sorted(dict(points))
-    if not epochs:
-        return None
-    if epoch in epochs:
-        return "exact"
-    return "interpolated" if epochs[0] < epoch < epochs[-1] else EXTENDED
 
 
 # Wallet token history

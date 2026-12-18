@@ -388,6 +388,35 @@ def _gap_count(read, fallback):
         return fallback
 
 
+def _pool_steps(root, profile, history, epochs, progress):
+    """Saved pools' stake history and rates, then the registered wallets' token history, as fetch notes."""
+    from . import practical_lst as lst
+    vote, notes = profile["vote"], []
+    pools = lst.pools(root, vote)
+    several = len(pools) > 1   # the captures count each pool's epochs and token accounts separately
+    if not pools:
+        notes.append("No liquid staking pool saved.")
+    elif epochs:
+        held = _gap_count(lambda: lst.capture_pool_history(root, vote, epochs),
+                          dict(gaps=len(epochs) * len(pools), unchecked=0))
+        rates = _gap_count(lambda: lst.capture_rate_points(root, vote, epochs)["gaps"], len(pools))
+        notes += [_gaps("Liquid staking pool history", held["gaps"], "pool epoch" if several else "epoch"),
+                  _gaps("Liquid staking token rates", rates, "pool", "without a rate")]
+        if held["unchecked"]:
+            one = held["unchecked"] == 1
+            notes.append(f"Liquid staking pools: {held['unchecked']} pool{'' if one else 's'} not checked for other "
+                         f"validators, so {'its' if one else 'their'} stake still counts.")
+    progress("Reading your liquid staking token history")
+    registry = wallets(root, vote)
+    if pools and not registry:
+        notes.append("No wallet registered for liquid staking token history.")
+    elif pools:
+        tokens = _gap_count(lambda: lst.capture_wallet_tokens(root, profile, history)["gaps"], len(registry) * len(pools))
+        notes.append(_gaps("Liquid staking token history", tokens, "wallet token account" if several else "wallet",
+                           "incomplete"))
+    return notes
+
+
 def capture_stake_pools(root, profile, history, epochs, progress):
     """Marinade auction results, liquid staking pool history and wallet token history for completed epochs.
 
@@ -408,23 +437,10 @@ def capture_stake_pools(root, profile, history, epochs, progress):
         lst.refresh_list(root, vote)
     except SOURCE_ERRORS:
         notes.append("Liquid staking token list not refreshed; the saved list is kept.")
-    pools = lst.pools(root, vote)
-    several = len(pools) > 1   # the captures count each pool's epochs and token accounts separately
-    if not pools:
-        notes.append("No liquid staking pool saved.")
-    elif epochs:
-        held = _gap_count(lambda: lst.capture_pool_history(root, vote, epochs)["gaps"], len(epochs) * len(pools))
-        rates = _gap_count(lambda: lst.capture_rate_points(root, vote, epochs)["gaps"], len(pools))
-        notes += [_gaps("Liquid staking pool history", held, "pool epoch" if several else "epoch"),
-                  _gaps("Liquid staking token rates", rates, "pool", "without a rate")]
-    progress("Reading your liquid staking token history")
-    registry = wallets(root, vote)
-    if pools and not registry:
-        notes.append("No wallet registered for liquid staking token history.")
-    elif pools:
-        tokens = _gap_count(lambda: lst.capture_wallet_tokens(root, profile, history)["gaps"], len(registry) * len(pools))
-        notes.append(_gaps("Liquid staking token history", tokens, "wallet token account" if several else "wallet",
-                           "incomplete"))
+    try:
+        notes += _pool_steps(root, profile, history, epochs, progress)
+    except lst.DamagedSave as exc:   # named, and the rest of the fetch goes on
+        notes.append(f"{exc}, so liquid staking pools were skipped.")
     return " ".join(notes)
 
 

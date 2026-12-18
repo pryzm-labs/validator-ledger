@@ -1,4 +1,4 @@
-// Unsaved edits: any page with a form asks before it is left with them, or before a link replaces them in place.
+// Forms: any page with a form asks before it is left with unsaved edits, and a slow post says it is working.
 (() => {
   const selector = "form[method=post]";
   // What a form holds: files by name, and fields that wait disabled during a fetch too, so enabling them is no edit.
@@ -33,6 +33,27 @@
   }, true);
   // page-swap.js calls this when it holds a save back, so that form's edits still count when leaving.
   window.ledgerNotSending = () => { sending = null; };
+
+  // A slow ordinary post: a button with data-busy says what is happening until the next page arrives.
+  document.addEventListener("submit", event => {
+    const button = event.submitter;
+    if (!button?.dataset.busy || event.defaultPrevented) return;
+    if (button.getAttribute("aria-disabled") === "true") {
+      event.preventDefault();    // already sent: a second press would send it twice
+      return;
+    }
+    button.dataset.label = button.textContent;
+    button.textContent = button.dataset.busy;
+    button.setAttribute("aria-disabled", "true");
+  });
+  // Back to this page from the browser's memory: the button reads as it did.
+  window.addEventListener("pageshow", () => {
+    for (const button of document.querySelectorAll("button[data-label]")) {
+      button.textContent = button.dataset.label;
+      button.removeAttribute("aria-disabled");
+      delete button.dataset.label;
+    }
+  });
   window.addEventListener("beforeunload", event => {
     if (discarded || !changed(sending)) return;
     event.preventDefault();

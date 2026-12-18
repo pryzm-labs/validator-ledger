@@ -339,5 +339,7 @@ def grid(*controls):
     return '<div class="field-grid">' + ''.join(controls) + '</div>'
 
 
-def button(title):
-    return f'<button type="submit">{esc(title)}</button>'
+def button(title, *, busy=""):
+    """A submit button. ``busy`` is what it says while a slow save runs, when scripts are on."""
+    wait = f' data-busy="{esc(busy)}"' if busy else ""
+    return f'<button type="submit"{wait}>{esc(title)}</button>'

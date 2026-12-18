@@ -194,3 +194,12 @@ def test_a_tab_switch_asks_before_it_starts_and_a_refused_save_is_not_left_marke
     submit = swap.split('document.addEventListener("submit"')[1].split("\n  });")[0]
     assert submit.count("window.ledgerNotSending?.()") == 2
     assert "window.ledgerNotSending = () => { sending = null; };" in picker
+
+
+def test_a_slow_post_says_what_it_is_doing_until_the_next_page_arrives():
+    forms = (SCRIPTS / "month-picker.js").read_text()
+    # A button with data-busy shows those words and is marked busy; a second press is held back.
+    assert "event.submitter" in forms and "dataset.busy" in forms and 'setAttribute("aria-disabled", "true")' in forms
+    assert re.search(r'getAttribute\("aria-disabled"\) === "true"\) \{\s*event\.preventDefault\(\)', forms)
+    # Coming back to the page from the browser's memory shows the button as it was.
+    assert 'removeAttribute("aria-disabled")' in forms.split('addEventListener("pageshow"')[1]

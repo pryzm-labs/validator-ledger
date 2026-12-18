@@ -4,6 +4,7 @@ from decimal import Decimal
 
 from . import practical_marinade, practical_multi_stake as multi
 from . import practical_statement as model
+from .practical_stake_extra import MATCHING_NOT_CHECKED_NOTE
 from .allocation import utc
 from .dashboard_html import (button, grid, STATUS_LABELS, esc, form, input_field as field, page_destination, select_field as select, sol_amount, sol_text,
                              status_label, table_note)
@@ -270,7 +271,10 @@ def epoch_cards(profile, r):
         label = "Your Marinade matching" + (table_note(bullets(notes)) if any(notes) else "")
         if r.get("selected_marinade_lamports"):
             label += " " + status_label("estimated")
-        metrics.append((label, amount(r.get("selected_marinade_lamports"), counted)))
+        # Not checked counts as zero in the totals, but no figure came from Marinade yet.
+        unchecked = counted and found.get("note") == MATCHING_NOT_CHECKED_NOTE
+        metrics.append((label, '<span class="muted">Not checked</span>' if unchecked
+                        else amount(r.get("selected_marinade_lamports"), counted)))
     return ('<div class="metric-grid">' + ''.join('<div class="metric-card"><span class="metric-label">' + label
             + '</span><strong>' + value + '</strong></div>' for label, value in metrics) + '</div>')
 

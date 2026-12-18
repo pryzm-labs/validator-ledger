@@ -255,17 +255,46 @@ def test_pool_history_keeps_saved_epochs_and_marks_failures(tmp_path):
     saved_pool(tmp_path, chain)
     chain.rewards = {900: 3_000_000_000, 901: None}
     nothing = lambda seconds: None
-    assert lst.capture_pool_history(tmp_path, VOTE, [900, 901, 902], call=chain, pause=nothing) == dict(gaps=2)
+    assert lst.capture_pool_history(tmp_path, VOTE, [900, 901, 902], call=chain, pause=nothing) == dict(gaps=2, unchecked=0)
     stake = validator_stake_address(POOL, VOTE, 0, SANCTUM)
     assert ("getAccountInfo", [stake, {"encoding": "jsonParsed", "commitment": "finalized"}]) in chain.calls
     chain.rewards = {}
     chain.calls.clear()
-    assert lst.capture_pool_history(tmp_path, VOTE, [900, 901, 902], call=chain, pause=nothing) == dict(gaps=2)
+    assert lst.capture_pool_history(tmp_path, VOTE, [900, 901, 902], call=chain, pause=nothing) == dict(gaps=2, unchecked=0)
     asked = [p[1]["epoch"] for m, p in chain.calls if m == "getInflationReward"]
     assert asked == [901, 902]                         # a recorded epoch is not read again
     result = lst.lst_estimates(tmp_path, PROFILE, history_of(900, 901, 902))
     assert [(result[e]["pool_total"], result[e]["pool_coverage"]) for e in (900, 901, 902)] == [
         (3_000_000_000, "historical record"), (None, "missing history"), (None, "retrieval failed")]
+
+
+class PoolOutage(Chain):
+    """The pool account can't be read, so its validator list isn't checked again; its stake still can be."""
+
+    def __call__(self, raw, archive, method, params):
+        if method == "getAccountInfo" and params[0] == POOL:
+            raise OSError("synthetic outage")
+        return super().__call__(raw, archive, method, params)
+
+
+@pytest.mark.stake_pool_fetch
+def test_a_pool_whose_validator_list_cannot_be_read_again_is_reported(tmp_path, monkeypatch):
+    from functools import partial
+
+    from validator_ledger import practical_capital_dashboard
+
+    chain = PoolOutage()
+    saved_pool(tmp_path, chain)
+    chain.rewards = {900: 3_000_000_000, 901: 2_000_000_000}
+    nothing = lambda seconds: None
+    assert lst.capture_pool_history(tmp_path, VOTE, [900, 901], call=chain, pause=nothing) == dict(gaps=0, unchecked=1)
+    assert lst._pool_state(tmp_path, VOTE, POOL)["epochs"]["900"]["coverage"] == "historical record"
+    monkeypatch.setattr(lst, "refresh_list", lambda *args, **kwargs: [])
+    for name in ("capture_pool_history", "capture_rate_points"):
+        monkeypatch.setattr(lst, name, partial(getattr(lst, name), call=chain))
+    message = practical_capital_dashboard.capture_stake_pools(
+        tmp_path, PROFILE, history_of(900, 901), [900, 901], lambda *args, **kwargs: None)
+    assert "Liquid staking pools: 1 pool not checked for other validators, so its stake still counts." in message
 
 
 def token_tx(sig, slot, day, before, after):
@@ -711,6 +740,30 @@ def test_failing_liquid_staking_sources_are_gaps_and_keep_saved_files(tmp_path, 
     assert lst._pool_state(tmp_path, VOTE, POOL)["epochs"]["900"]["coverage"] == "historical record"
     assert lst.saved_list(tmp_path, VOTE) == listed == [dict(name="Synthetic", symbol="synSOL", mint=MINT, pool=POOL,
                                                              program=SANCTUM)]
+
+
+@pytest.mark.stake_pool_fetch
+@pytest.mark.parametrize("damaged", ["pool", "pool list"])
+def test_a_damaged_saved_pool_file_is_named_and_the_fetch_goes_on(tmp_path, monkeypatch, damaged):
+    from functools import partial
+
+    from validator_ledger import practical_capital_dashboard
+    from validator_ledger.practical_stake_sources import folder
+
+    chain = Chain()
+    saved_pool(tmp_path, chain)
+    chain.rewards = {900: 3_000_000_000}
+    lst.capture_pool_history(tmp_path, VOTE, [900], call=chain, pause=lambda s: None)
+    name = f"pool-{POOL}.json" if damaged == "pool" else "lst-pools.json"
+    path = folder(tmp_path, VOTE, "lst") / name
+    path.write_bytes(b'{"evidence": "not a digest"')
+    monkeypatch.setattr(lst, "refresh_list", lambda *args, **kwargs: [])
+    for step in ("capture_pool_history", "capture_rate_points"):
+        monkeypatch.setattr(lst, step, partial(getattr(lst, step), call=chain))
+    message = practical_capital_dashboard.capture_stake_pools(
+        tmp_path, PROFILE, history_of(900, 901), [900, 901], lambda *args, **kwargs: None)
+    assert f"The saved file lst/{name} couldn’t be read, so liquid staking pools were skipped." in message
+    assert path.read_bytes() == b'{"evidence": "not a digest"'          # kept as it was, for a backup to replace
 
 
 def test_a_list_that_cannot_be_read_is_a_retrieval_error_and_keeps_the_saved_list(tmp_path):

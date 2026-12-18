@@ -477,6 +477,14 @@ def test_adding_a_listed_pool_shows_it_in_the_panel(stake, monkeypatch):
     assert "Synthetic Staked SOL</td>" not in lst_panel(web.get("/stake?view=wallets").decode())
 
 
+def test_adding_a_pool_says_it_takes_a_while(stake):
+    web, root = stake
+    panel = lst_panel(web.get("/stake?view=wallets").decode())
+    # Said on the page, so it shows without scripts; with them the button says it is reading while it waits.
+    assert "Adding a pool reads it on chain, which can take up to half a minute." in plain(panel)
+    assert '<button type="submit" data-busy="Reading the pool…">Add pool</button>' in panel
+
+
 def test_without_a_saved_list_only_the_address_field_shows(stake, monkeypatch):
     from validator_ledger import practical_lst
     web, root = stake
@@ -510,6 +518,21 @@ def test_a_pool_that_cannot_be_read_saves_nothing(stake, monkeypatch):
     assert "Choose a listed pool or enter a pool address." in plain(lst_panel(empty))
 
 
+@pytest.mark.parametrize("reply, message", [
+    (b"<html>Service busy</html>", "The pool couldn’t be read. Try again later."),
+    (b'{"jsonrpc":"2.0","id":7,"result":null}', "The pool couldn’t be read. Try again later."),
+    # An answer that reads cleanly but holds no account says the address isn't a pool.
+    (b'{"jsonrpc":"2.0","id":1,"result":{"value":null}}', "This address isn’t a supported stake pool."),
+])
+def test_a_garbled_chain_reply_is_unread_not_unsupported(stake, monkeypatch, reply, message):
+    from validator_ledger import practical_directed_history, practical_lst
+    web, root = stake
+    monkeypatch.setattr(practical_directed_history, "_read", lambda body: (200, reply))
+    page = web.post("/stake?view=wallets", "p-lst-pool", {"pool": pool_address()}, expected=400).decode()
+    assert f'id="error-pool" data-rejection>{html.escape(message)}</span>' in lst_panel(page)
+    assert practical_lst.pools(root, vote_of(root)) == []
+
+
 def selection(web, **extra):
     web.post("/stake", "p-provider-selection", dict(Native="yes", JPool="yes", direct="yes", pool_matching="yes",
                                                     sfdp="yes", **extra))
@@ -523,8 +546,9 @@ def test_marinade_matching_is_a_choice_that_survives_saving_and_shows_a_card(sta
     assert read_profile(root)["stake_selection"]["marinade"] is True
     page = web.get("/stake").decode()
     assert '<input type="checkbox" name="marinade" value="yes" checked>Marinade matching</label>' in page
-    # No auction was ever fetched, so the matching counts as zero and says why.
-    assert "Your Marinade matching" in cards(page) and cards(page)["Your Marinade matching"] == "0.00 SOL"
+    # No auction was ever fetched, so the card shows no figure and says why.
+    assert cards(page)["Your Marinade matching"] == '<span class="muted">Not checked</span>'
+    assert "0.00 SOL" not in cards(page)["Your Marinade matching"]
     assert "Marinade matching not checked yet: fetch historical data to check it." in page
     assert "Marinade matching" in page.split('class="report-meta">')[2].split("</p>")[0]
     # Saving the form again keeps the choice; leaving the box empty turns it off.

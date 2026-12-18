@@ -12,6 +12,7 @@ NO_LIST = "Pools listed for this validator appear here after the first fetch."
 FETCH = "Fetch new data reads each pool’s stake history and your token balances."
 UNREAD = "The pool couldn’t be read. Try again later."
 CHOOSE = "Choose a listed pool or enter a pool address."
+SLOW = "Adding a pool reads it on chain, which can take up to half a minute."
 KNOWN = {practical_lst.REFUSAL, practical_lst.UNSUPPORTED_POOL, practical_lst.DUPLICATE}
 
 
@@ -38,7 +39,8 @@ def lst_panel(root, profile):
     controls.append(field("Pool address", "pool"))
     has_list = child(practical_lst._dir(root, vote), practical_lst._LIST).exists()
     body += form("p-lst-pool", '<input type="hidden" name="remove" value="">' + grid(*controls)
-                 + ('' if has_list else '<p class="hint">' + esc(NO_LIST) + '</p>') + button("Add pool"))
+                 + ('' if has_list else '<p class="hint">' + esc(NO_LIST) + '</p>')
+                 + '<p class="hint">' + esc(SLOW) + '</p>' + button("Add pool", busy="Reading the pool…"))
     return panel("Liquid staking tokens", body, anchor="liquid-staking")
 
 
