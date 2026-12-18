@@ -1,6 +1,5 @@
 """The validators this dashboard has opened: a list of workspace folders kept in the dashboard home."""
 from datetime import datetime, timezone
-import fcntl
 import json
 import os
 from pathlib import Path
@@ -8,7 +7,7 @@ from uuid import uuid4
 
 from .dashboard_html import esc, form, page_destination
 from .dashboard_profile import PROFILE_FILE, InputError, read_profile, save_json
-from .evidence import child
+from .evidence import child, empty_folder, folder_lock, owner_only
 from . import validator_info
 
 LIST_FILE = "validators.json"
@@ -95,14 +94,11 @@ def period_label(start_month, end_month):
 
 
 def _locked_elsewhere(folder):
-    fd = os.open(folder, os.O_RDONLY)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with folder_lock(folder):
+            return False
     except BlockingIOError:
         return True
-    finally:
-        os.close(fd)
-    return False
 
 
 def _status(profile):
@@ -131,7 +127,7 @@ def describe(entry, active_root, *, probe_lock=False):
     try:
         if not folder.is_dir():
             row["reason"] = "Folder not found"
-        elif folder.stat().st_mode & 0o077:
+        elif not owner_only(folder):
             row["reason"] = "Folder is not owner-only"
         elif folder.is_symlink() or not child(folder, PROFILE_FILE).is_file():
             row["reason"] = "Not a compatible workspace"
@@ -243,6 +239,6 @@ def default_directory(home, vote):
     number = 1
     while True:
         folder = base / (vote[:8] + ("" if number == 1 else f"-{number}"))
-        if not folder.exists() or (folder.is_dir() and not folder.is_symlink() and not any(folder.iterdir())):
+        if not folder.exists() or (folder.is_dir() and not folder.is_symlink() and empty_folder(folder)):
             return folder
         number += 1

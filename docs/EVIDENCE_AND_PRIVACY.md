@@ -9,6 +9,7 @@ The dashboard keeps everything in a **dashboard home**. By default this is:
 ```text
 ~/Library/Application Support/Validator Ledger/practical-dashboard   # macOS
 ~/.local/share/validator-ledger/practical-dashboard                  # Linux, or $XDG_DATA_HOME/validator-ledger/…
+%LOCALAPPDATA%\Validator Ledger\practical-dashboard                 # Windows
 ```
 
 Start the dashboard with `--home <folder>` to use another folder. Each validator gets its own **workspace**, either inside the home under `validators/` or in a folder you choose when you set it up.
@@ -18,9 +19,11 @@ The app refuses a home or workspace that:
 - anyone other than you can read (it must be mode 700); or
 - is inside a Git checkout.
 
+On Windows the first check doesn't run: Windows controls access with its own permissions, which the app can't read without extra software. By default only your account and the computer's administrators can open your local AppData folder, so keep the dashboard home and workspaces inside your own user folder, not in a shared or synced one.
+
 A workspace folder must also be given as a full path, must not be a symbolic link, and must be empty or an existing workspace.
 
-Files it writes can be read by you only. Nothing is uploaded, and the app sends no usage data.
+Files it writes can be read by you only (on Windows, by your account's default permissions). Nothing is uploaded, and the app sends no usage data.
 
 ### What is stored
 

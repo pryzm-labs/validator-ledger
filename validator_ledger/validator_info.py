@@ -301,7 +301,7 @@ def refresh(root, vote):
 def read(root, *, vote=None):
     """The cached info, or None. With vote, only a cache made for that vote account."""
     try:
-        saved = json.loads(child(child(Path(root), FOLDER), "info.json").read_text())
+        saved = json.loads(child(child(Path(root), FOLDER), "info.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     if not isinstance(saved, dict) or set(saved) != set(FIELDS) or (vote and saved["vote"] != vote):

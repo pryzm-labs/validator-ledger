@@ -31,5 +31,6 @@ module-name = "validator_ledger"
 [tool.pytest.ini_options]
 addopts = "-p no:cacheprovider"
 markers = ["reads_keys: checks how keys are found; the price key stub is left off",
-           "stake_pool_fetch: runs the Marinade and liquid staking steps of a fetch, which other tests skip"]
+           "stake_pool_fetch: runs the Marinade and liquid staking steps of a fetch, which other tests skip",
+           "unix_modes: checks owner-only folders through mode bits, which Windows doesn't use; skipped there"]
 testpaths = ["tests"]

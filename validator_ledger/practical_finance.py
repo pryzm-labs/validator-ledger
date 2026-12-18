@@ -1,8 +1,6 @@
 """Editable earned-month USD inputs and operator labor for the practical statement."""
-import fcntl
 import hashlib
 import json
-import os
 import re
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP, localcontext
@@ -10,7 +8,7 @@ from pathlib import Path
 
 from .allocation import month_start
 from .dashboard_profile import InputError, save_json
-from .evidence import _publish_blob, check_text, child, private_root
+from .evidence import _publish_blob, check_text, child, file_lock, private_root
 from .amounts import SCALE, day, json_bytes, units
 from .valuation import positive
 
@@ -167,12 +165,8 @@ def save_recurring(root, fields):
     """Replace the recurring values. A blank submission clears them."""
     values = recurring_values(fields)
     root = private_root(Path(root))
-    fd = os.open(child(root, "monthly-finance.lock"), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+    with file_lock(child(root, "monthly-finance.lock")):
         save_json(child(root, RECURRING_FILE), {"version": 1, "values": values})
-    finally:
-        os.close(fd)
     return values
 
 
@@ -293,10 +287,7 @@ def _verify_receipts(receipts, row):
 
 def _save(root, updates, converted=None):
     root = private_root(Path(root))
-    lock = child(root, "monthly-finance.lock")
-    fd = os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+    with file_lock(child(root, "monthly-finance.lock")):
         rows = read_months(root)
         pending = {}
         for update in updates:
@@ -318,8 +309,6 @@ def _save(root, updates, converted=None):
                 _publish_blob(child(directory, digest), body)
         save_json(child(root, FILENAME), rows)
         return rows
-    finally:
-        os.close(fd)
 
 
 def save_month(root, fields):

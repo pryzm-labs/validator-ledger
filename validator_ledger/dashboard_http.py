@@ -34,7 +34,7 @@ def page_scripts(page):
 
 
 FONT_FILES = ("inter-latin", "ibm-plex-mono-latin")
-FONTS = {f"/fonts/{name}.woff2": base64.b64decode(Path(__file__).with_name("fonts").joinpath(name + ".woff2.b64").read_text())
+FONTS = {f"/fonts/{name}.woff2": base64.b64decode(Path(__file__).with_name("fonts").joinpath(name + ".woff2.b64").read_text(encoding="ascii"))
          for name in FONT_FILES}
 from .evidence import check_text, child, private_root
 

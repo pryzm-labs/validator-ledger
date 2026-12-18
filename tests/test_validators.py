@@ -89,6 +89,7 @@ def test_existing_home_is_seeded_and_new_validators_are_listed(tmp_path):
         assert [e["directory"] for e in read_list(home)] == [str(root.resolve()), str(second)]
 
 
+@pytest.mark.unix_modes
 def test_unusable_remembered_folder_does_not_stop_startup(tmp_path):
     home, root = tmp_path / "home", tmp_path / "existing"
     with local_server(home, require_login=False) as web:
@@ -140,6 +141,7 @@ def test_switch_redirects(tmp_path):
         assert "no longer in the list" in page and "reason is shown below" not in page
 
 
+@pytest.mark.unix_modes
 def test_unusable_folders_are_listed_with_a_reason_and_can_be_removed(tmp_path):
     home = tmp_path / "home"
     with local_server(home, require_login=False) as web:
@@ -336,11 +338,12 @@ def start(tmp_path, monkeypatch, capsys, home, *extra):
 def test_startup_messages_name_the_folder_and_the_fix(tmp_path, monkeypatch, capsys):
     import socket
     from validator_ledger.dashboard import locked_directory
-    shared = tmp_path / "shared"
-    shared.mkdir(mode=0o755)
-    shared.chmod(0o755)
-    assert start(tmp_path, monkeypatch, capsys, shared) == (
-        f'The dashboard folder must be private to you. Run: chmod 700 "{shared}"')
+    if os.name != "nt":   # Windows keeps folders private with its own permissions, not mode bits
+        shared = tmp_path / "shared"
+        shared.mkdir(mode=0o755)
+        shared.chmod(0o755)
+        assert start(tmp_path, monkeypatch, capsys, shared) == (
+            f'The dashboard folder must be private to you. Run: chmod 700 "{shared}"')
     checkout = tmp_path / "checkout"
     (checkout / ".git").mkdir(parents=True)
     assert start(tmp_path, monkeypatch, capsys, checkout / "home") == (
@@ -394,6 +397,7 @@ def test_odd_job_values_do_not_break_the_list(tmp_path):
         assert app.apply(fields, {}) in {"/overview", "/validators?done=unusable"}
 
 
+@pytest.mark.unix_modes
 def test_a_folder_that_is_not_private_returns_to_the_form(tmp_path):
     shared = tmp_path / "shared"
     shared.mkdir(mode=0o755)
@@ -426,6 +430,7 @@ def test_opening_a_mistyped_folder_creates_nothing(tmp_path):
         assert "Folder not found" in page and not (tmp_path / "typo").exists()
 
 
+@pytest.mark.unix_modes
 def test_a_removed_validator_does_not_come_back(tmp_path):
     home = tmp_path / "home"
     with local_server(home, require_login=False) as web:
@@ -461,6 +466,7 @@ def test_a_link_cannot_prefill_the_add_form(tmp_path):
         assert "PLANTEDVOTE" not in page and "/planted/" not in page and "Planted" not in page
 
 
+@pytest.mark.unix_modes
 def test_add_page_links_back_to_the_list_when_no_validator_is_open(tmp_path):
     home = tmp_path / "home"
     with local_server(home, require_login=False) as web:

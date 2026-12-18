@@ -2,7 +2,6 @@
 import argparse
 from contextlib import contextmanager
 import errno
-import fcntl
 import json
 import os
 from pathlib import Path
@@ -18,7 +17,7 @@ from .dashboard_profile import (InputError, OtherWorkspace, PROFILE_FILE, new_pr
                                 workspace, write_profile)
 from .dashboard_validators import (LIST_FILE, directory_for, display_name, entries, forget, read_list, remember,
                                    same_folder, switcher as validator_switcher, validators_page)
-from .evidence import app_data, child, private_root
+from .evidence import app_data, child, folder_lock, private_root
 
 
 GROUPS = (
@@ -41,15 +40,15 @@ DEFAULT_HOME = app_data() / "practical-dashboard"
 
 @contextmanager
 def locked_directory(path):
-    fd = os.open(path, os.O_RDONLY)
     try:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise InputError("This workspace is open in another dashboard process.") from None
+        lock = folder_lock(path)
+        lock.__enter__()
+    except BlockingIOError:
+        raise InputError("This workspace is open in another dashboard process.") from None
+    try:
         yield
     finally:
-        os.close(fd)
+        lock.__exit__(None, None, None)
 
 
 def shell(section, profile, body, notice="", *, error=False, toast=True, page_title="", parent_page=None, switcher="", theme="", root=None):
@@ -109,7 +108,7 @@ class Dashboard:
         self.worker = None
         self.retrieval_progress = None
         try:
-            target = Path(json.loads(self.pointer.read_text())["directory"])
+            target = Path(json.loads(self.pointer.read_text(encoding="utf-8"))["directory"])
         except (OSError, ValueError, KeyError, TypeError):
             target = None
         if target and target.is_absolute():
@@ -313,7 +312,7 @@ class Dashboard:
                     raise InputError("Open another validator before removing this one.")
                 forget(self.home, fields.get("id", ""))
                 try:      # a removed folder must not be reopened at the next start
-                    if same_folder(json.loads(self.pointer.read_text())["directory"], target):
+                    if same_folder(json.loads(self.pointer.read_text(encoding="utf-8"))["directory"], target):
                         self.pointer.unlink()
                 except (OSError, ValueError, KeyError, TypeError):
                     pass

@@ -1,4 +1,5 @@
 import json
+import os
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 
@@ -113,7 +114,8 @@ def test_atomic_month_edits_merge_and_keep_private_references(tmp_path):
     assert (saved["2025-02"]["mainnet_usd"], saved["2025-02"]["evidence"]) == ("501.25", "invoice-Feb.pdf")
     assert saved["2025-02"]["notes"] == "=sum(A:B)" and saved["2025-02"]["labor_evidence"] == "'worklog.txt"
     assert finance.calculate_month(saved["2025-02"], "3900")["known_expenses_usd"] == Decimal("891.25")
-    assert root.stat().st_mode & 0o077 == (root / finance.FILENAME).stat().st_mode & 0o077 == 0
+    if os.name != "nt":   # mode bits mean nothing on Windows
+        assert root.stat().st_mode & 0o077 == (root / finance.FILENAME).stat().st_mode & 0o077 == 0
     with pytest.raises(ValueError):
         finance.save_month(root, {"month": "2025-02", "other_usd": "-5"})
     assert finance.read_months(root) == saved
