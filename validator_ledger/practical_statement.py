@@ -218,11 +218,14 @@ def _missing_stake_sources(attribution, epochs, *, covered_only=False, mode="E")
 
 
 def _bond_usd(root, profile):
-    """Confirmed Phase bonds' USD per month, valued at the saved hourly SOL/USD closes."""
+    """Confirmed Phase bonds' USD per month, valued at the saved hourly SOL/USD closes, and a warning or None."""
     from .practical_market_prices import snapshot
-    from .practical_phase_bonds import bond_usd_by_month
+    from .practical_phase_bonds import DamagedSave, bond_usd_by_month
     market = None if profile.get("public_example") else snapshot(root, profile["start_month"], profile["end_month"])
-    return bond_usd_by_month(root, profile, (market or {}).get("hourly", {}))
+    try:
+        return bond_usd_by_month(root, profile, (market or {}).get("hourly", {})), None
+    except DamagedSave as exc:   # named on every month; no bond figure counts
+        return {}, f"{exc}, so Phase bonds aren’t counted."
 
 
 def statement(root, profile, history, mode="A", attribution=None, *, covered_only=None):
@@ -233,7 +236,7 @@ def statement(root, profile, history, mode="A", attribution=None, *, covered_onl
     offsets = {} if mode == "A" else reductions(history, attribution, mode, covered_only=covered_only)
     inputs = finance.read_months(root)
     recurring = finance.read_recurring(root)
-    bond_usd = _bond_usd(root, profile)
+    bond_usd, bond_warning = _bond_usd(root, profile)
     rows = []
     for period in history["months"]:
         month = period["month"]
@@ -245,7 +248,7 @@ def statement(root, profile, history, mode="A", attribution=None, *, covered_onl
         gaps = [gap_text(item) for item in period.get("missing", [])]
         if not period.get("complete_calendar"):
             gaps.append("Incomplete calendar coverage")
-        warnings = list(period.get("warnings", []))
+        warnings = list(period.get("warnings", [])) + ([bond_warning] if bond_warning else [])
         base_gross = row["gross_usd"]
         if mode != "A":
             changes = offsets.get(month, [])

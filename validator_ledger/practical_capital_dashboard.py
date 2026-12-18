@@ -448,7 +448,9 @@ def capture_phase_bonds(root, profile, history, progress):
     """Phase bonds backing the validator's identities. Only a failed read adds a note."""
     from .practical_phase_bonds import capture_bonds
     progress("Checking for Phase bonds")
-    return "Phase bond not checked." if capture_bonds(root, profile, history)["unchecked"] else ""
+    result = capture_bonds(root, profile, history)
+    problem = result.get("problem")
+    return ("Phase bond not checked." + (f" {problem}." if problem else "")) if result["unchecked"] else ""
 
 
 def capture_personal_sources(root, profile, history, progress, *, reingest):

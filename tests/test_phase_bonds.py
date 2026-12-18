@@ -262,3 +262,42 @@ def test_the_statement_counts_a_confirmed_bond_unless_the_month_has_its_own_entr
     finance.save_month(tmp_path, {"month": "2026-10", "deposits_usd": "0"})
     october = model.statement(tmp_path, PROFILE, model.revenue(tmp_path, PROFILE))[0]
     assert (october["deposits_usd"], october["deposit_source"], october["known_expenses_usd"]) == (0, "entered", 0)
+
+
+def test_a_damaged_bond_file_is_named_and_crashes_nothing(tmp_path):
+    from validator_ledger import practical_capital_dashboard as page
+    from validator_ledger import practical_statement as model
+
+    chain = Chain()
+    posted_and_returned(chain, refund_at=False)
+    bonds.capture_bonds(tmp_path, PROFILE, HISTORY, call=chain)
+    path = bonds._dir(tmp_path, VOTE) / "phase-bonds.json"
+    path.write_bytes(b"not json at all")
+    rows = model.statement(tmp_path, PROFILE, model.revenue(tmp_path, PROFILE))
+    warning = "The saved file phase-bonds.json couldn’t be read, so Phase bonds aren’t counted."
+    assert [r["month"] for r in rows] == ["2026-10", "2026-11"]
+    assert all(warning in r["warnings"] and r["deposits_usd"] == 0 for r in rows)
+    result = bonds.capture_bonds(tmp_path, PROFILE, HISTORY, call=chain)
+    assert result["unchecked"] is True
+    assert path.read_bytes() == b"not json at all"
+    assert page.capture_phase_bonds(tmp_path, PROFILE, HISTORY, lambda *a: None) == \
+        "Phase bond not checked. The saved file phase-bonds.json couldn’t be read."
+    assert path.read_bytes() == b"not json at all"
+
+
+def test_a_transaction_that_keeps_failing_to_parse_makes_its_month_unknown(tmp_path):
+    chain = Chain()
+    posted_and_returned(chain)
+    refund = signature("refund")
+    chain.transactions[refund] = dict(garbled=True)
+    for _ in range(3):
+        assert bonds.capture_bonds(tmp_path, PROFILE, HISTORY, call=chain)["unchecked"] is True
+    assert [m for m, p in chain.calls if m == "getTransaction" and p[0] == refund] == ["getTransaction"] * 3
+    bonds.capture_bonds(tmp_path, PROFILE, HISTORY, call=chain)
+    assert [p[0] for m, p in chain.calls if m == "getTransaction"].count(refund) == 3   # given up after 3
+    [bond] = bonds.bonds(tmp_path, VOTE)
+    assert bond["unreadable"] == [at(10, month=11)]
+    hourly = prices(p=(at(5), 200), r=(at(10, month=11), 300))
+    assert bonds.bond_usd_by_month(tmp_path, PROFILE, hourly) == {}   # not confirmed yet: nothing counts
+    bonds.save_choice(tmp_path, VOTE, BOND, True)
+    assert bonds.bond_usd_by_month(tmp_path, PROFILE, hourly) == {"2026-10": D("5000"), "2026-11": None}

@@ -5,6 +5,7 @@ import base64
 import json
 from datetime import datetime, timezone
 from decimal import Decimal
+from http.client import HTTPException
 
 from . import practical_stake_sources as sources
 from . import validator_info
@@ -14,12 +15,13 @@ from .claims import public_key
 from .dashboard_profile import save_json
 from .evidence import checked_blob, child
 from .phase_bonds import PROGRAM, bond_events, bond_filters, decode_bond
-from .practical_directed_history import RPC_ERRORS, _block_date, _rpc, _signature
+from .practical_directed_history import PARSE_ERRORS, RPC_ERRORS, _block_date, _rpc, _signature
 from .practical_stake import wallets
 
 PAGE_SIZE = 1000
 BOND_PAGES = 2      # signature pages per bond per fetch
 BOND_READS = 20     # transactions read per bond per fetch
+BOND_TRIES = 3      # reads of one transaction before it is recorded as unreadable
 TX_OPTIONS = dict(encoding="jsonParsed", commitment="finalized", maxSupportedTransactionVersion=0)
 UNIT = Decimal(10**9)
 _STATE, _CHOICES = "phase-bonds.json", "choices.json"
@@ -37,16 +39,23 @@ def _raw(root, vote):
     return sources.folder(root, vote, "raw")
 
 
+class DamagedSave(ValueError):
+    """A saved Phase bond file that can't be read. It is left as it is, so a backup can replace it."""
+
+    def __init__(self):
+        super().__init__(f"The saved file {_STATE} couldn’t be read")
+
+
 def _load(root, vote):
-    """The saved state, or {} before the first capture. A damaged save raises ValueError."""
+    """The saved state, or {} before the first capture. A damaged save raises DamagedSave."""
     path = child(_dir(root, vote), _STATE)
     if not path.exists():
         return {}
     try:
         data = json.loads(checked_blob(_raw(root, vote), None, json.loads(path.read_bytes())["evidence"]))
         require(data.get("vote") == vote, "Phase bond evidence scope mismatch")
-    except (OSError, KeyError, TypeError, AttributeError) as exc:
-        raise ValueError("The saved Phase bond file couldn’t be read") from exc
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise DamagedSave() from exc
     return data
 
 
@@ -84,8 +93,10 @@ def _scan(raw, archive, bond, call):
         require(isinstance(rows, list) and len(rows) <= PAGE_SIZE, "Invalid signature page")
         for row in rows:
             signature = _signature(row["signature"])
-            if row["err"] is None and signature not in bond["read"]:
-                bond["pending"].setdefault(signature, row["slot"])
+            if row["err"] is None and signature not in bond["read"] and signature not in bond["unreadable"]:
+                require(type(row["slot"]) is int and (row["blockTime"] is None or type(row["blockTime"]) is int),
+                        "Invalid signature row")
+                bond["pending"].setdefault(signature, dict(slot=row["slot"], at=row["blockTime"], attempts=0))
         top = top or (rows[0]["signature"] if rows else None)
         if len(rows) < PAGE_SIZE:
             bond["newest"] = top or bond["newest"]
@@ -95,13 +106,23 @@ def _scan(raw, archive, bond, call):
 
 
 def _read(raw, archive, bond, call):
-    for signature in sorted(bond["pending"], key=bond["pending"].get)[:BOND_READS]:
-        tx, digest = call(raw, archive, "getTransaction", [signature, TX_OPTIONS])
-        require(tx["transaction"]["signatures"][0] == signature and tx["meta"]["err"] is None,
-                "Phase bond transaction mismatch")
-        bond["events"] += [dict(e, evidence=digest) for e in bond_events(tx, bond["account"], bond["wallet"])]
+    pending = bond["pending"]
+    for signature in sorted(pending, key=lambda s: (pending[s]["attempts"], pending[s]["slot"]))[:BOND_READS]:
+        try:
+            tx, digest = call(raw, archive, "getTransaction", [signature, TX_OPTIONS])
+            require(tx["transaction"]["signatures"][0] == signature and tx["meta"]["err"] is None,
+                    "Phase bond transaction mismatch")
+            events = bond_events(tx, bond["account"], bond["wallet"])
+        except (OSError, HTTPException):   # a failed connection isn't a try: the transaction stays pending
+            raise
+        except PARSE_ERRORS:
+            pending[signature]["attempts"] += 1
+            if pending[signature]["attempts"] >= BOND_TRIES:   # given up: its month's deposit stays unknown
+                bond["unreadable"][signature] = pending.pop(signature)
+            continue
+        bond["events"] += [dict(e, evidence=digest) for e in events]
         bond["read"].append(signature)
-        del bond["pending"][signature]
+        del pending[signature]
 
 
 def capture_bonds(root, profile, history, *, call=_rpc):
@@ -112,8 +133,8 @@ def capture_bonds(root, profile, history, *, call=_rpc):
     raw, started, archive = _raw(root, vote), _now(), []
     try:
         state = _load(root, vote) or dict(vote=vote, bonds={}, sources=[], checked_utc=None)
-    except ValueError:
-        return dict(found=0, unchecked=True)
+    except DamagedSave as exc:   # left as it is and named; the rest of the fetch goes on
+        return dict(found=0, unchecked=True, problem=str(exc))
     try:
         found = {}
         for identity in _identities(root, profile, history):
@@ -122,8 +143,8 @@ def capture_bonds(root, profile, history, *, call=_rpc):
         return dict(found=len(state["bonds"]), unchecked=True)
     for account, bond in found.items():   # a closed bond is no longer listed but keeps its saved row
         saved = state["bonds"].get(account)
-        state["bonds"][account] = dict(saved or dict(account=account, events=[], read=[], pending={}, newest=None,
-                                                     checked_utc=None), **bond)
+        state["bonds"][account] = dict(saved or dict(account=account, events=[], read=[], pending={}, unreadable={},
+                                                     newest=None, checked_utc=None), **bond)
     unchecked = False
     for bond in state["bonds"].values():
         try:
@@ -133,7 +154,7 @@ def capture_bonds(root, profile, history, *, call=_rpc):
             complete = False
         if complete and not bond["pending"]:
             bond["checked_utc"] = started
-        else:
+        if not (complete and not bond["pending"]) or bond["unreadable"]:
             unchecked = True
     state["sources"] += archive
     state["checked_utc"] = None if unchecked else started
@@ -170,7 +191,8 @@ def bonds(root, vote):
         status = ("confirmed" if choice is True else "rejected" if choice is False
                   else "confirmed" if posted and _owned(registry, bond["wallet"], posted[0]) else "unconfirmed")
         rows.append(dict(account=bond["account"], wallet=bond["wallet"], identity=bond["identity"],
-                         tokens=bond["tokens"], events=events, status=status, checked_utc=bond["checked_utc"]))
+                         tokens=bond["tokens"], events=events, status=status, checked_utc=bond["checked_utc"],
+                         unreadable=[r["at"] for r in bond["unreadable"].values()]))
     return rows
 
 
@@ -225,4 +247,7 @@ def bond_usd_by_month(root, profile, hourly):
             if month in period:
                 so_far = result.get(month, Decimal(0))
                 result[month] = None if usd is None or so_far is None else so_far + usd
+        for stamp in bond["unreadable"]:   # a transaction that couldn't be read leaves its month unknown
+            hit = period if stamp is None else {_block_date(stamp).strftime("%Y-%m")} & period
+            result.update(dict.fromkeys(hit))
     return result
