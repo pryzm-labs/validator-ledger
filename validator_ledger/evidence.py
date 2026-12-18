@@ -30,7 +30,8 @@ def app_data(platform=sys.platform, env=os.environ, home=None):
 
 WINDOWS = os.name == "nt"
 NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)   # Windows has no symlink flag; ``child`` still refuses a symlink
-FOLDER_LOCK = ".dashboard.lock"           # Windows only: a folder can't be locked there, so a file in it is
+FOLDER_LOCK = ".dashboard.lock"           # Windows only: a folder can't be locked there, so a file in it is locked instead
+LOCKED_BYTE = 2 ** 30
 
 
 @contextmanager
@@ -43,6 +44,9 @@ def file_lock(path, *, wait=True):
             import msvcrt
             while True:
                 try:
+                    # Windows refuses reads of a locked range, so lock one byte far past the end of a file that
+                    # is never written: copying or reading it still works while the lock is held.
+                    os.lseek(fd, LOCKED_BYTE, os.SEEK_SET)
                     msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
                     break
                 except OSError:
@@ -52,7 +56,7 @@ def file_lock(path, *, wait=True):
             try:
                 yield
             finally:
-                os.lseek(fd, 0, os.SEEK_SET)
+                os.lseek(fd, LOCKED_BYTE, os.SEEK_SET)
                 msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
         else:
             import fcntl

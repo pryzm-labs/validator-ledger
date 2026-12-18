@@ -136,3 +136,24 @@ def test_utc_needs_no_timezone_database(monkeypatch):
     assert reporting(dict(fields, timezone="UTC"))["timezone"] == "UTC"
     with pytest.raises(InputError, match="IANA timezone"):
         reporting(dict(fields, timezone="Europe/Madrid"))
+
+
+def test_a_windows_lock_leaves_the_file_readable(tmp_path, monkeypatch):
+    # Windows refuses reads of a locked byte range, so the lock must sit past anything a reader asks for:
+    # otherwise a backup copy of the workspace, or a test snapshot, fails while the dashboard runs.
+    import os
+    import sys
+    import types
+    from validator_ledger import evidence
+    calls = []
+
+    def locking(fd, mode, nbytes):
+        calls.append((mode, os.lseek(fd, 0, os.SEEK_CUR), nbytes))
+
+    fake = types.SimpleNamespace(LK_NBLCK=2, LK_UNLCK=0, locking=locking)
+    monkeypatch.setitem(sys.modules, "msvcrt", fake)
+    monkeypatch.setattr(evidence, "WINDOWS", True)
+    with evidence.file_lock(tmp_path / "a.lock"):
+        pass
+    assert [mode for mode, _, _ in calls] == [fake.LK_NBLCK, fake.LK_UNLCK]
+    assert all(at >= 2 ** 30 and nbytes == 1 for _, at, nbytes in calls)
