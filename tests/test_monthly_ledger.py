@@ -555,3 +555,52 @@ def test_every_monthly_ledger_heading_is_written_out(tmp_path):
     headings = re.findall(r'<th scope="col">([^<]*)</th>', page)
     assert "Hourly rate · USD" in headings
     assert not [h for h in headings if h.endswith((" usd", " sol"))], headings
+
+
+FEBRUARY = dict(mainnet_usd="1000", testnet_usd="200", rpc_software_usd="0", other_usd="50",
+                management_estimate_pct="20", workload_basis="weekly", weekly_hours="10")
+
+
+def test_a_deposit_saved_through_the_month_form_lowers_operating_pnl(tmp_path):
+    with local_server(tmp_path / "home") as web:
+        build(web, tmp_path / "ledger")
+        opened = web.get("/monthly?month=2025-02").decode()
+        assert 'name="deposits_usd"' in opened and "Refundable deposits (USD)" in opened
+        assert "Money put up as a deposit or bond. Enter money returned with a minus sign." in opened
+        start = opened.index('name="other_usd"', opened.index('"p-month"'))
+        assert start < opened.index('name="deposits_usd"') < opened.index('name="management_usd"', start)
+        web.post("/monthly?month=2025-02", "p-month", FEBRUARY)
+        before = cells(web.get("/monthly").decode(), "2025-02")
+        web.post("/monthly?month=2025-02", "p-month", dict(FEBRUARY, deposits_usd="2500"))
+        page = web.get("/monthly").decode()
+        after = cells(page, "2025-02")
+    # Expenses 3,250 become 5,750 and operating PnL 5,750 becomes 3,250.
+    assert (before[4], before[5]) == ("3,250.00", "+5,750.00")
+    assert (after[4], after[5]) == ("5,750.00", "+3,250.00")
+    assert "<th scope=\"col\">Refundable deposits</th>" in page and "Refundable: money put up or returned" in page
+    assert "2,500.00" in page
+
+
+def test_the_breakdown_has_no_deposit_column_when_none_were_entered(tmp_path):
+    with local_server(tmp_path / "home") as web:
+        build(web, tmp_path / "ledger")
+        web.post("/monthly?month=2025-02", "p-month", FEBRUARY)
+        page = web.get("/monthly").decode()
+        recurring = web.get("/monthly?edit=recurring").decode()
+    assert "Refundable deposits" not in page
+    assert "deposits_usd" not in recurring and "Refundable deposits" not in recurring
+
+
+def test_the_monthly_and_annual_downloads_list_deposits(tmp_path):
+    with local_server(tmp_path / "home") as web:
+        build(web, tmp_path / "ledger")
+        web.post("/monthly?month=2025-02", "p-month", dict(FEBRUARY, deposits_usd="-2500"))
+        header = web.get("/download?kind=monthly").decode().splitlines()[0].split(",")
+        annual_header = web.get("/download?kind=annual").decode().splitlines()[0].split(",")
+        monthly, annual = by_month(web), by_month(web, "annual")
+    assert header[header.index("other_usd") + 1] == "deposits_usd"
+    assert annual_header[annual_header.index("other_usd") + 1] == "deposits_usd"
+    assert Decimal(monthly["2025-02"]["deposits_usd"]) == -2500
+    assert Decimal(monthly["2025-03"]["deposits_usd"]) == 0
+    # The year carries what its months carry; one blank-month deposit of 0 does not hide the entered one.
+    assert Decimal(annual["2025"]["deposits_usd"]) == -2500

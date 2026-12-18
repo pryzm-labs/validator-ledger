@@ -313,8 +313,10 @@ def month_form(month, entry, *, recurring=None, entered=None, error=""):
             f'<h3>Costs this month (USD)</h3><p class="hint">{hint}</p>'
             '<div class="field-grid expense-inputs">'
             + ''.join(field(COST_LABELS[key], key, entry[key], "decimal", placeholder=hints.get(key, ""), unit="USD")
+                      + (field(heading(finance.DEPOSIT_FIELD), finance.DEPOSIT_FIELD, entry[finance.DEPOSIT_FIELD], "decimal",
+                               unit="USD") if key == "other_usd" else "")
                       for key in COST_ORDER)
-            + '</div><details class="input-disclosure"><summary>Management fee estimate and invoice notes</summary>'
+            + '</div><p class="hint">Money put up as a deposit or bond. Enter money returned with a minus sign.</p><details class="input-disclosure"><summary>Management fee estimate and invoice notes</summary>'
             + grid(field(heading("management_estimate_pct"), "management_estimate_pct", entry["management_estimate_pct"],
                          "decimal", placeholder=hints.get("management_estimate_pct", ""), unit="%"),
                    *(edit_field(entry, k) for k in ("notes", "evidence"))) + '</details>'
@@ -365,14 +367,26 @@ def workload_sections(recorded):
 def expense_breakdown(rows):
     heads = ["Month", "Mainnet", "Testnet", "Management fee used", "RPC and software", "Other expenses", "Known expenses",
              "Operator time value"]
+    deposits = any(r.get(finance.DEPOSIT_FIELD) for r in rows)
+    if deposits:
+        heads.insert(6, "Refundable deposits")
     def cell(row, key, label):
         # An amount taken from the recurring values says so.
         return fmt(row[key], key) + (table_note("Recurring") if label in row["recurring_inputs"] else "")
 
-    return table(heads, (
-        [esc(r["month"]), cell(r, "mainnet_usd", "Mainnet"), cell(r, "testnet_usd", "Testnet"), management_cell(r),
-         cell(r, "rpc_software_usd", "RPC and software"), cell(r, "other_usd", "Other expenses"),
-         fmt(r["known_expenses_usd"], "known_expenses_usd"), cell(r, "labor_value_usd", "Operator time")] for r in rows))
+    def deposit_cell(row):
+        amount = row.get(finance.DEPOSIT_FIELD)
+        return fmt(amount, finance.DEPOSIT_FIELD) + (table_note("Refundable: money put up or returned") if amount else "")
+
+    def line(r):
+        values = [esc(r["month"]), cell(r, "mainnet_usd", "Mainnet"), cell(r, "testnet_usd", "Testnet"), management_cell(r),
+                  cell(r, "rpc_software_usd", "RPC and software"), cell(r, "other_usd", "Other expenses"),
+                  fmt(r["known_expenses_usd"], "known_expenses_usd"), cell(r, "labor_value_usd", "Operator time")]
+        if deposits:
+            values.insert(6, deposit_cell(r))
+        return values
+
+    return table(heads, (line(r) for r in rows))
 
 
 def earned_revenue(recorded):

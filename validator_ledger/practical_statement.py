@@ -16,7 +16,7 @@ MODES = {"A": "All revenue", "B": "Exclude your direct stake",
 DEPENDENT = ("inflation", "jito", "leader")
 NATIVE = ("inflation", "jito", "leader", "subsidy", "shared", "vote_cost", "vat", "claim_cost",
           "gross", "network_cost", "net")
-MONEY = ("gross_usd", "network_cost_usd", "net_usd", "available_net_usd", *finance.EXPENSE_FIELDS,
+MONEY = ("gross_usd", "network_cost_usd", "net_usd", "available_net_usd", *finance.EXPENSE_FIELDS, finance.DEPOSIT_FIELD,
          "management_cost_usd", "known_expenses_usd", "operating_surplus_usd",
          "labor_value_usd", "economic_profit_usd", "actual_expenses_usd", "operating_subtotal_usd")
 
