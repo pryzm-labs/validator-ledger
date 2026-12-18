@@ -303,7 +303,8 @@ def test_a_deposit_is_a_signed_cost_that_blank_leaves_out():
 
 def test_own_entry_replaces_the_bond_figure_and_zero_counts():
     base = dict(month="2025-03", mainnet_usd="0", testnet_usd="0", management_usd="0", rpc_software_usd="0", other_usd="0")
-    assert finance.calculate_month(base, "100", bond_usd=D("40"))["known_expenses_usd"] == D("40")
+    bond = finance.calculate_month(base, "100", bond_usd=D("40"))
+    assert bond["known_expenses_usd"] == D("40") and bond["deposit_source"] == "bond"
     zero = finance.calculate_month(dict(base, deposits_usd="0"), "100", bond_usd=D("40"))
     assert zero["known_expenses_usd"] == 0 and zero["deposit_source"] == "entered"
     unknown = finance.calculate_month(base, "100", bond_usd=None)
@@ -333,3 +334,9 @@ def test_recurring_values_do_not_carry_a_deposit():
     out, used = finance.effective_month(own, recurring)
     assert used == ["mainnet_usd"]
     assert out["deposits_usd"] == ""
+
+
+def test_deposits_stay_out_of_the_invoice_total():
+    base = dict(month="2025-03", mainnet_usd="100", testnet_usd="0", management_usd="0", rpc_software_usd="0", other_usd="0")
+    back = finance.calculate_month(dict(base, deposits_usd="-4000"), "10000")
+    assert back["actual_expenses_usd"] == D("100") and back["known_expenses_usd"] == D("-3900")

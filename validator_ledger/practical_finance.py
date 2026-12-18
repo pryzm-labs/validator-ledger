@@ -429,7 +429,6 @@ def calculate_month(fields, net_usd, *, gross_usd=None, bond_usd=ZERO):
     gaps.extend("Missing " + FIELD_LABELS[key] + "." for key in missing)
     known_before = sum((v for v in expenses.values() if v is not None), ZERO)
     known = known_before + (deposit or ZERO)
-    actual += deposit or ZERO
     if net is None:
         gaps.append("Net protocol revenue lacks a complete historical USD valuation.")
     subtotal = net - known if net is not None else None
@@ -439,6 +438,7 @@ def calculate_month(fields, net_usd, *, gross_usd=None, bond_usd=ZERO):
     if labor["economic_profit_usd"] is not None:
         labor["economic_profit_usd"] -= deposit or ZERO
     return dict(**{k: v for k, v in labor.items() if k != "gaps"},
-                month=row["month"], deposits_usd=deposit, deposit_source=deposit_source, management_cost_usd=management, management_status=status,
+                month=row["month"], deposits_usd=deposit, deposit_source=deposit_source,
+                management_cost_usd=management, management_status=status,
                 actual_expenses_usd=actual, known_expenses_usd=known, missing_expenses=missing,
                 operating_subtotal_usd=subtotal, operating_surplus_usd=surplus, gaps=gaps + labor["gaps"])
