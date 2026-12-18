@@ -1,6 +1,7 @@
 """Each validator's public name, website and icon, from its signed on-chain info. Every request is stubbed."""
 import hashlib
 import json
+import os
 
 import pytest
 
@@ -184,7 +185,8 @@ def test_refresh_caches_the_info_icon_and_original_responses(tmp_path, monkeypat
         raw = (folder / "raw" / name).read_bytes()
         assert requests[name]["sha256"] == hashlib.sha256(raw).hexdigest()
         assert requests[name]["url"] == info.RPC
-    assert oct(folder.stat().st_mode & 0o777) == "0o700"
+    if os.name != "nt":   # mode bits mean nothing on Windows
+        assert oct(folder.stat().st_mode & 0o777) == "0o700"
 
 
 def test_a_refused_icon_is_recorded_as_missing(tmp_path, monkeypatch):

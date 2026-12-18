@@ -1,7 +1,5 @@
 """Discover public Multiply candidates; only a dated local selection includes a position."""
-import fcntl
 import json
-import os
 from datetime import datetime, timezone
 from http.client import HTTPException
 from urllib.parse import urlencode
@@ -9,7 +7,7 @@ from urllib.parse import urlencode
 from .allocation import utc
 from .claims import public_key
 from .dashboard_profile import save_json
-from .evidence import checked_blob, child
+from .evidence import checked_blob, child, file_lock
 from .practical_kamino_sources import PROVIDER_MINTS
 from .practical_pool_sources import _read
 from .practical_stake import _percent, wallets
@@ -225,9 +223,7 @@ def save_position(root, vote, row, *, include=False):
     require(_ownership(allocation, owner)["ownership_covered"], "Allocation must fit within declared ownership dates")
     directory, raw = folder(root, vote, "kamino-positions"), folder(root, vote, "raw")
     path = child(directory, identity["obligation"] + ".json")
-    fd = os.open(child(directory, "selection.lock"), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+    with file_lock(child(directory, "selection.lock")):
         position = _load(raw, path) if path.exists() else dict(vote=vote, allocations=[], **identity)
         require(position["vote"] == vote and all(position[k] == v for k, v in identity.items()),
                 "Obligation already selected for another wallet, market or provider")
@@ -241,6 +237,4 @@ def save_position(root, vote, row, *, include=False):
                 "Allocation intervals for one obligation cannot overlap; edit the existing start date first")
         position["allocations"] = sorted([*others, allocation], key=lambda a: a["start_date"])
         save_json(path, {"evidence": _pin(raw, position)})
-    finally:
-        os.close(fd)
     return position

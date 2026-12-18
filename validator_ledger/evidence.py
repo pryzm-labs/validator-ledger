@@ -5,9 +5,11 @@ import gzip
 import io
 import json
 import os
+import posixpath
 import re
 import sys
 import tempfile
+import time
 import zlib
 from pathlib import Path
 
@@ -16,12 +18,85 @@ from . import onchain
 
 
 def app_data(platform=sys.platform, env=os.environ, home=None):
-    """The app's own data folder: Application Support on macOS, the XDG data folder elsewhere."""
+    """The app's own data folder: Application Support on macOS, local AppData on Windows, the XDG data folder elsewhere."""
     home = home or Path.home()
     if platform == "darwin":
         return home / "Library/Application Support/Validator Ledger"
+    if platform == "win32":   # local, not roaming: the workspace stays on this computer
+        return Path(env.get("LOCALAPPDATA") or home / "AppData/Local") / "Validator Ledger"
     xdg = env.get("XDG_DATA_HOME", "")
-    return (Path(xdg) if os.path.isabs(xdg) else home / ".local/share") / "validator-ledger"
+    return (Path(xdg) if posixpath.isabs(xdg) else home / ".local/share") / "validator-ledger"
+
+
+WINDOWS = os.name == "nt"
+NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)   # Windows has no symlink flag; ``child`` still refuses a symlink
+FOLDER_LOCK = ".dashboard.lock"           # Windows only: a folder can't be locked there, so a file in it is locked instead
+LOCKED_BYTE = 2 ** 30
+
+
+@contextmanager
+def file_lock(path, *, wait=True):
+    """Hold an exclusive lock on the file at ``path``, made if missing. Without ``wait`` a held lock raises
+    BlockingIOError at once."""
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | NOFOLLOW, 0o600)
+    try:
+        if WINDOWS:
+            import msvcrt
+            while True:
+                try:
+                    # Windows refuses reads of a locked range, so lock one byte far past the end of a file that
+                    # is never written: copying or reading it still works while the lock is held.
+                    os.lseek(fd, LOCKED_BYTE, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    if not wait:
+                        raise BlockingIOError("The file is locked") from None
+                    time.sleep(0.05)
+            try:
+                yield
+            finally:
+                os.lseek(fd, LOCKED_BYTE, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+            yield
+    finally:
+        os.close(fd)
+
+
+def owner_only(folder):
+    """True unless others can open ``folder``. On Windows a user's local AppData is private by the system's own
+    permissions, which mode bits don't show, so the check is left to them."""
+    return WINDOWS or not Path(folder).stat().st_mode & 0o077
+
+
+def empty_folder(folder):
+    """True when ``folder`` holds nothing, or only a lock file a Windows dashboard left when it stopped abruptly."""
+    return all(entry.name == FOLDER_LOCK for entry in Path(folder).iterdir())
+
+
+@contextmanager
+def folder_lock(folder):
+    """Hold ``folder`` for one dashboard, or raise BlockingIOError when another holds it. On macOS and Linux the
+    folder itself is locked; on Windows a lock file in it, removed again so a folder made for nothing stays empty."""
+    if WINDOWS:
+        path = Path(folder) / FOLDER_LOCK
+        with file_lock(path, wait=False):
+            yield
+        try:
+            path.unlink()
+        except OSError:   # another dashboard has it open and is about to hold it
+            pass
+        return
+    import fcntl
+    fd = os.open(folder, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(fd)
 
 
 PUBLIC_ARCHIVE = app_data() / "public-research"
@@ -105,7 +180,7 @@ def private_root(path):
     if any((parent / ".git").exists() for parent in (root, *root.parents)):
         raise ValueError("Choose a private root outside Git")
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if root.stat().st_mode & 0o077:
+    if not owner_only(root):
         raise ValueError("Choose a dedicated owner-only private root (mode 0700)")
     return root
 
@@ -149,15 +224,20 @@ _screened = set()
 
 
 def _publish_blob(target, data):
-    with tempfile.NamedTemporaryFile(dir=target.parent) as tmp:
-        tmp.write(data)
-        tmp.flush()
-        os.fchmod(tmp.fileno(), 0o400)
+    """Write ``data`` once at ``target`` and make it read-only. An existing file must already hold the same bytes."""
+    fd, name = tempfile.mkstemp(dir=target.parent)
+    try:
+        with os.fdopen(fd, "wb") as tmp:
+            tmp.write(data)
         try:
-            os.link(tmp.name, target)
+            os.link(name, target)   # never replaces a file already there
         except FileExistsError:
             if target.is_symlink() or target.read_bytes() != data:
                 raise ValueError("Conflicting evidence at frozen digest")
+            return
+    finally:
+        os.unlink(name)   # before the file is read-only, which Windows wouldn't delete
+    os.chmod(target, 0o400)
 
 
 class FrozenEvidence:

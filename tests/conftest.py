@@ -115,3 +115,11 @@ def offline_stake_sources(monkeypatch):
 
     for source in (practical_native_stake, practical_pool_sources, practical_stake_sources):
         monkeypatch.setattr(source, "build_opener", offline)
+
+
+def pytest_collection_modifyitems(items):
+    if os.name == "nt":
+        skip = pytest.mark.skip(reason="Windows keeps folders private with its own permissions, not mode bits")
+        for item in items:
+            if item.get_closest_marker("unix_modes"):
+                item.add_marker(skip)

@@ -10,7 +10,7 @@ from .onchain import VOTE as CHORUS
 
 from .allocation import month_start
 from .claims import public_key
-from .evidence import check_text, child, private_root
+from .evidence import check_text, child, empty_folder, private_root
 from .producer import KURASH
 
 PROFILE_FILE = "dashboard-profile.json"
@@ -64,7 +64,7 @@ def workspace(path):
         folder = private_root(folder)
     except ValueError as exc:
         raise InputError(str(exc)) from None
-    if not child(folder, PROFILE_FILE).exists() and any(folder.iterdir()):
+    if not child(folder, PROFILE_FILE).exists() and not empty_folder(folder):
         raise InputError("Choose an empty owner-only directory or an existing dashboard case.")
     return folder
 
@@ -106,7 +106,8 @@ def reporting(fields):
         raise InputError("Choose a supported currency and recognition basis.")
     zone = fields.get("timezone", "UTC").strip()
     try:
-        ZoneInfo(zone)
+        if zone != "UTC":   # UTC needs no timezone database, which Windows doesn't have
+            ZoneInfo(zone)
     except (ZoneInfoNotFoundError, ValueError):
         raise InputError("Enter a valid IANA timezone, such as UTC or Europe/Madrid.") from None
     return dict(start_month=start, end_month=end, currency=fields["currency"], basis=fields["basis"],

@@ -10,6 +10,7 @@ from html import unescape
 import os
 from pathlib import Path
 import secrets
+import socket
 import tempfile
 from time import perf_counter
 from urllib.parse import parse_qsl, quote, unquote_plus, urlsplit
@@ -34,7 +35,7 @@ def page_scripts(page):
 
 
 FONT_FILES = ("inter-latin", "ibm-plex-mono-latin")
-FONTS = {f"/fonts/{name}.woff2": base64.b64decode(Path(__file__).with_name("fonts").joinpath(name + ".woff2.b64").read_text())
+FONTS = {f"/fonts/{name}.woff2": base64.b64decode(Path(__file__).with_name("fonts").joinpath(name + ".woff2.b64").read_text(encoding="ascii"))
          for name in FONT_FILES}
 from .evidence import check_text, child, private_root
 
@@ -300,6 +301,14 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class Server(ThreadingHTTPServer):
+    # On Windows, address reuse would let two programs share a port; claim it exclusively there instead.
+    allow_reuse_address = os.name != "nt"
+
+    def server_bind(self):
+        if os.name == "nt":
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
     def __init__(self, address, handler, *, require_login=True):
         super().__init__(address, handler)
         self.password = secrets.token_urlsafe(32) if require_login else None

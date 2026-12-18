@@ -37,10 +37,16 @@ jobs:
           - { os: ubuntu-latest, python: "3.9" }
           - { os: ubuntu-latest, python: "3.13" }
           - { os: macos-latest, python: "3.13" }
+          - { os: windows-latest, python: "3.9" }
+          - { os: windows-latest, python: "3.13" }
     env:
       SVT_API_KEY: ""
       BIRDEYE_API_KEY: ""
+      # The tests read the repository's own files as text. The app names UTF-8 itself, and a test checks that.
+      PYTHONUTF8: ${{ startsWith(matrix.os, 'windows') && '1' || '' }}
     steps:
+      # Keep line endings as committed, so files served and files read by the tests match.
+      - run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false

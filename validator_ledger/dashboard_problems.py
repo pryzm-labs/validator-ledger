@@ -47,7 +47,7 @@ def redact(text):
 def frames(exc):
     """The innermost eight frames inside the package, as `module.py:line function`."""
     kept = [f"{Path(f.filename).name}:{f.lineno} {f.name}" for f in traceback.extract_tb(exc.__traceback__)
-            if "/validator_ledger/" in f.filename]
+            if "validator_ledger" in Path(f.filename).parts[:-1]]
     return kept[-8:]
 
 

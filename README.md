@@ -24,7 +24,7 @@ Amounts are counted in lamports and valued with exact decimals. Every estimate i
 
 ## Requirements
 
-- macOS or Linux
+- macOS, Linux or Windows
 - Python 3.9 or later
 - [uv](https://docs.astral.sh/uv/getting-started/installation/) to install and run it
 - An SVT API key and a Birdeye API key (see [API keys](#api-keys))
@@ -34,13 +34,13 @@ Amounts are counted in lamports and valued with exact decimals. Every estimate i
 ```sh
 git clone https://github.com/pryzm-labs/validator-ledger.git
 cd validator-ledger
-cp .env.example .env      # then paste your two keys into .env
+cp .env.example .env      # then paste your two keys into .env (on Windows: copy .env.example .env)
 uv run --locked validator-ledger-dashboard
 ```
 
 Then open <http://127.0.0.1:8765>.
 
-The dashboard creates a new password each time it starts. Sign in as `ledger` with the password in `dashboard-access.txt` in the dashboard's data folder. By default that is `~/Library/Application Support/Validator Ledger/practical-dashboard` on macOS and `~/.local/share/validator-ledger/practical-dashboard` on Linux (or under `$XDG_DATA_HOME` when it is set).
+The dashboard creates a new password each time it starts. Sign in as `ledger` with the password in `dashboard-access.txt` in the dashboard's data folder. By default that is `~/Library/Application Support/Validator Ledger/practical-dashboard` on macOS, `~/.local/share/validator-ledger/practical-dashboard` on Linux (or under `$XDG_DATA_HOME` when it is set) and `%LOCALAPPDATA%\Validator Ledger\practical-dashboard` on Windows.
 
 | Option | What it does |
 |---|---|
@@ -131,7 +131,7 @@ python3 -B scripts/check_privacy.py          # before staging any change
 git config --local core.hooksPath hooks      # once per clone: run the privacy check on every commit
 ```
 
-The app uses the Python standard library plus `python-dotenv`. Tests never touch the network. GitHub runs the test suite (Linux with Python 3.9 and 3.13, macOS with Python 3.13) and the privacy check on every push to `main` and every pull request. [AGENTS.md](AGENTS.md) has the project rules for contributors and coding agents.
+The app uses the Python standard library plus `python-dotenv`. Tests never touch the network. GitHub runs the test suite (Linux and Windows with Python 3.9 and 3.13, macOS with Python 3.13) and the privacy check on every push to `main` and every pull request. [AGENTS.md](AGENTS.md) has the project rules for contributors and coding agents.
 
 `.gitignore` blocks every file by default. A new file needs its own `!/path` line, which should be reviewed before staging.
 

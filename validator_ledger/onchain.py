@@ -52,7 +52,7 @@ class Archive:
                     "choose a new evidence directory outside the checkout")
             path.mkdir(mode=0o700, parents=True, exist_ok=False)
         else:
-            for line in self.manifest.read_text().splitlines():
+            for line in self.manifest.read_text(encoding="utf-8").splitlines():
                 record = json.loads(line)
                 raw = (self.path / record["file"]).read_bytes()
                 require(digest(raw) == record["sha256"] and len(raw) == record["bytes"],
@@ -79,7 +79,7 @@ class Archive:
                           "retrieved_utc": datetime.now(timezone.utc).isoformat(),
                           "http": status.decode(), "curl_exit": result.returncode,
                           "bytes": len(data), "sha256": digest(data)}
-                with self.manifest.open("a") as file:
+                with self.manifest.open("a", encoding="utf-8") as file:
                     file.write(json.dumps(record, sort_keys=True) + "\n")
                 if status == b"429" and attempt < 2:
                     time.sleep(12)
