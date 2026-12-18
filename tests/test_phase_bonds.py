@@ -301,3 +301,95 @@ def test_a_transaction_that_keeps_failing_to_parse_makes_its_month_unknown(tmp_p
     assert bonds.bond_usd_by_month(tmp_path, PROFILE, hourly) == {}   # not confirmed yet: nothing counts
     bonds.save_choice(tmp_path, VOTE, BOND, True)
     assert bonds.bond_usd_by_month(tmp_path, PROFILE, hourly) == {"2026-10": D("5000"), "2026-11": None}
+
+
+def test_a_refund_still_queued_leaves_its_month_unknown(tmp_path, monkeypatch):
+    from validator_ledger import practical_market_prices
+    from validator_ledger import practical_statement as model
+
+    chain = Chain()
+    posted_and_returned(chain)
+    refund = signature("refund")
+    good = chain.transactions[refund]
+    chain.transactions[refund] = dict(garbled=True)
+    bonds.capture_bonds(tmp_path, PROFILE, HISTORY, call=chain)   # one failed parse: the refund stays queued
+    bonds.save_choice(tmp_path, VOTE, BOND, True)
+    hourly = prices(p=(at(5), 200), r=(at(10, month=11), 300))
+    assert bonds.bonds(tmp_path, VOTE)[0]["pending"] == [at(10, month=11)]
+    assert bonds.bond_usd_by_month(tmp_path, PROFILE, hourly) == {"2026-10": D("5000"), "2026-11": None}
+    monkeypatch.setattr(practical_market_prices, "snapshot", lambda root, first, last: dict(
+        hourly=hourly, coverage=[], checkpoints={}))
+    rows = model.statement(tmp_path, PROFILE, model.revenue(tmp_path, PROFILE))
+    assert [(r["deposits_usd"], "deposits_usd" in r["missing_expenses"]) for r in rows] == \
+        [(D("5000"), False), (None, True)]
+    # Once read, the refund counts.
+    chain.transactions[refund] = good
+    bonds.capture_bonds(tmp_path, PROFILE, HISTORY, call=chain)
+    assert bonds.bond_usd_by_month(tmp_path, PROFILE, hourly) == {"2026-10": D("5000"), "2026-11": D("-5030")}
+
+
+def test_a_damaged_choices_file_is_named_and_crashes_nothing(tmp_path):
+    from validator_ledger import practical_statement as model
+
+    chain = Chain()
+    posted_and_returned(chain, refund_at=False)
+    bonds.capture_bonds(tmp_path, PROFILE, HISTORY, call=chain)
+    bonds.save_choice(tmp_path, VOTE, BOND, True)
+    path = bonds._dir(tmp_path, VOTE) / "choices.json"
+    path.write_bytes(b"{broken")
+    rows = model.statement(tmp_path, PROFILE, model.revenue(tmp_path, PROFILE))
+    warning = "The saved file choices.json couldn’t be read, so Phase bonds aren’t counted."
+    assert all(warning in r["warnings"] and r["deposits_usd"] == 0 for r in rows)
+    try:
+        bonds.save_choice(tmp_path, VOTE, BOND, False)
+    except bonds.DamagedSave:
+        pass
+    else:
+        raise AssertionError("A damaged choices file must not be overwritten")
+    assert path.read_bytes() == b"{broken"
+
+
+def test_a_refund_of_a_bond_posted_before_the_period_is_priced_from_the_saved_prices(tmp_path, monkeypatch):
+    from validator_ledger import practical_market_prices
+    from validator_ledger import practical_statement as model
+
+    november = dict(PROFILE, start_month="2026-11")
+    chain = Chain()
+    posted_and_returned(chain, refund=25 * SOL + SOL // 10)
+    bonds.capture_bonds(tmp_path, november, HISTORY, call=chain)
+    bonds.save_choice(tmp_path, VOTE, BOND, True)
+    saved = {("2026-10", "2026-10"): prices(p=(at(5), 200)), ("2026-11", "2026-11"): prices(r=(at(10, month=11), 300))}
+    asked = []
+
+    def snapshot(root, first, last):   # the price cache, one month at a time as the app stores it
+        asked.append((first, last))
+        return dict(hourly=saved[(first, last)], coverage=[], checkpoints={})
+
+    monkeypatch.setattr(practical_market_prices, "snapshot", snapshot)
+    [row] = model.statement(tmp_path, november, model.revenue(tmp_path, november))
+    assert row["deposits_usd"] == -(D("25") * 200 + D("0.1") * 300)
+    assert asked == [("2026-11", "2026-11"), ("2026-10", "2026-10")]   # the period, then the posting's month
+
+
+def test_a_workspace_without_bonds_reads_no_bond_state_or_prices(tmp_path, monkeypatch):
+    from validator_ledger import practical_market_prices
+    from validator_ledger import practical_statement as model
+
+    def unexpected(*args):
+        raise AssertionError("No price read is needed without a confirmed bond")
+
+    monkeypatch.setattr(practical_market_prices, "snapshot", unexpected)
+    rows = model.statement(tmp_path, PROFILE, model.revenue(tmp_path, PROFILE))
+    assert [r["deposits_usd"] for r in rows] == [0, 0]
+    assert not list(tmp_path.rglob("phase-bonds"))
+    chain = Chain()
+    posted_and_returned(chain, refund_at=False)
+    bonds.capture_bonds(tmp_path, PROFILE, HISTORY, call=chain)   # found, not confirmed: still no price read
+    assert [r["deposits_usd"] for r in model.statement(tmp_path, PROFILE, model.revenue(tmp_path, PROFILE))] == [0, 0]
+
+
+def test_a_transaction_without_the_funding_wallet_is_no_refund_elsewhere():
+    tx = bond_tx(signature("crank"), at(10, month=11), 0, payee=OLD_WALLET)
+    tx["transaction"]["message"]["accountKeys"][0]["pubkey"] = encode58(sha256(b"synthetic crank").digest())
+    tx["transaction"]["message"]["instructions"][0]["accounts"][0] = tx["transaction"]["message"]["accountKeys"][0]["pubkey"]
+    assert phase_bonds.bond_events(tx, BOND, WALLET) == []

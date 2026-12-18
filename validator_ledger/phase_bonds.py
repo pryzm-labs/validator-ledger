@@ -54,6 +54,8 @@ def bond_events(tx, bond, wallet):
         return [dict(event, kind="returned", lamports=change)]
     if change < -fee:
         return [dict(event, kind="posted", lamports=-change)]
+    if wallet not in keys:   # a transaction the funding wallet took no part in, such as a crank
+        return []
     programs = {ix.get("programId") for ix in _instructions(tx)}
     paid = sum(b - a for k, a, b in zip(keys, pre, post) if b > a and k not in (wallet, bond) and k not in programs)
     return [dict(event, kind="returned", lamports=paid, elsewhere=True)] if paid else []

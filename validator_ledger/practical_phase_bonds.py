@@ -3,6 +3,7 @@
 Every chain read is frozen with its request. ``bonds`` and ``bond_usd_by_month`` read only what was saved."""
 import base64
 import json
+from pathlib import Path
 from datetime import datetime, timezone
 from decimal import Decimal
 from http.client import HTTPException
@@ -42,8 +43,13 @@ def _raw(root, vote):
 class DamagedSave(ValueError):
     """A saved Phase bond file that can't be read. It is left as it is, so a backup can replace it."""
 
-    def __init__(self):
-        super().__init__(f"The saved file {_STATE} couldn’t be read")
+    def __init__(self, name=_STATE):
+        super().__init__(f"The saved file {name} couldn’t be read")
+
+
+def saved(root, vote):
+    """Whether a capture has saved bond state, checked without creating any folder."""
+    return (Path(root).expanduser() / "practical-stake" / public_key(vote) / "phase-bonds" / _STATE).exists()
 
 
 def _load(root, vote):
@@ -164,7 +170,14 @@ def capture_bonds(root, profile, history, *, call=_rpc):
 
 def _choices(root, vote):
     path = child(_dir(root, vote), _CHOICES)
-    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    if not path.exists():
+        return {}
+    try:
+        choices = json.loads(path.read_text(encoding="utf-8"))
+        require(isinstance(choices, dict) and all(type(v) is bool for v in choices.values()), "Invalid choices")
+    except (OSError, ValueError) as exc:
+        raise DamagedSave(_CHOICES) from exc
+    return choices
 
 
 def save_choice(root, vote, account, mine):
@@ -192,6 +205,7 @@ def bonds(root, vote):
                   else "confirmed" if posted and _owned(registry, bond["wallet"], posted[0]) else "unconfirmed")
         rows.append(dict(account=bond["account"], wallet=bond["wallet"], identity=bond["identity"],
                          tokens=bond["tokens"], events=events, status=status, checked_utc=bond["checked_utc"],
+                         pending=[r["at"] for r in bond["pending"].values()],
                          unreadable=[r["at"] for r in bond["unreadable"].values()]))
     return rows
 
@@ -247,7 +261,7 @@ def bond_usd_by_month(root, profile, hourly):
             if month in period:
                 so_far = result.get(month, Decimal(0))
                 result[month] = None if usd is None or so_far is None else so_far + usd
-        for stamp in bond["unreadable"]:   # a transaction that couldn't be read leaves its month unknown
+        for stamp in bond["pending"] + bond["unreadable"]:   # a transaction not yet read leaves its month unknown
             hit = period if stamp is None else {_block_date(stamp).strftime("%Y-%m")} & period
             result.update(dict.fromkeys(hit))
     return result

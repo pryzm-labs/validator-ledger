@@ -220,9 +220,11 @@ def _missing_stake_sources(attribution, epochs, *, covered_only=False, mode="E")
 def _bond_usd(root, profile):
     """Confirmed Phase bonds' USD per month, valued at the saved hourly SOL/USD closes, and a warning or None."""
     from .practical_market_prices import snapshot
-    from .practical_phase_bonds import DamagedSave, bond_usd_by_month
-    market = None if profile.get("public_example") else snapshot(root, profile["start_month"], profile["end_month"])
+    from .practical_phase_bonds import DamagedSave, bond_usd_by_month, bonds, saved
     try:
+        if not saved(root, profile["vote"]) or all(b["status"] != "confirmed" for b in bonds(root, profile["vote"])):
+            return {}, None   # nothing to count: no folder made and no prices read
+        market = None if profile.get("public_example") else snapshot(root, profile["start_month"], profile["end_month"])
         return bond_usd_by_month(root, profile, (market or {}).get("hourly", {})), None
     except DamagedSave as exc:   # named on every month; no bond figure counts
         return {}, f"{exc}, so Phase bonds aren’t counted."
