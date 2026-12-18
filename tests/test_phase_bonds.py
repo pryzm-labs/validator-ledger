@@ -997,3 +997,56 @@ def test_an_unrecognised_bond_transaction_is_named_in_its_month(tmp_path, monkey
     deposit = re.findall(r"<td>(.*?)</td>", breakdown_row(shown, "2025-04"), re.S)[6]
     assert deposit.startswith('<span class="muted" aria-label="Unavailable">—</span>')   # unknown, never a number
     assert "Phase bond transaction not recognised" not in breakdown_row(shown, "2025-02")
+
+
+def test_the_printed_operating_inputs_include_the_deposit(tmp_path, monkeypatch):
+    import re
+    from tests.server import local_server
+
+    with local_server(tmp_path / "home") as web:
+        ledger(tmp_path, monkeypatch, web)
+        web.post("/monthly", "p-phase-bond", dict(choice="mine"))
+        printed = unescape_page(web.get("/download?kind=print"))
+    inputs = printed[printed.index("<h2>Operating inputs · USD</h2>"):]
+    inputs = inputs[:inputs.index("</table>")]
+    heads = re.findall(r'<th scope="col">(.*?)</th>', inputs)
+    assert heads.index("Refundable deposits (USD)") == heads.index("Other operating expenses (USD)") + 1
+    february = re.search(r"<tr><td>2025-02</td>.*?</tr>", inputs, re.S).group(0)
+    assert "5,000" in february
+
+
+def test_the_input_receipt_pins_the_bond_evidence_and_choices(tmp_path, monkeypatch):
+    import csv
+    import io
+    import json
+    from tests.server import local_server
+
+    def receipt(web):
+        rows = list(csv.DictReader(io.StringIO(web.get("/download?kind=monthly").decode())))
+        return rows[0]["input_receipt"]
+
+    with local_server(tmp_path / "home") as web:
+        root, profile, page = ledger(tmp_path, monkeypatch, web)
+        web.post("/monthly", "p-phase-bond", dict(choice="not-mine"))
+        rejected = receipt(web)
+        web.post("/monthly", "p-phase-bond", dict(choice="mine"))
+        mine = receipt(web)
+    assert rejected != mine
+    pinned = json.loads((root / "practical-statements" / mine).read_text())["phase_bonds"]
+    assert pinned["choices"] == {BOND: True}
+    [bond] = pinned["bonds"]
+    assert [(e["signature"], e["evidence"]) for e in bond["events"]] == [(signature("post"), "digest"),
+                                                                       (signature("refund"), "digest")]
+    assert (bond["account"], bond["pending"], bond["unreadable"]) == (BOND, [], [])
+
+
+def test_a_public_example_never_checks_for_bonds(tmp_path, monkeypatch):
+    from validator_ledger import practical_capital_dashboard as page
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("A public example reads no Phase bonds")
+
+    monkeypatch.setattr(bonds, "capture_bonds", unexpected)
+    progress = []
+    assert page.capture_phase_bonds(tmp_path, dict(PROFILE, public_example=True), HISTORY, progress.append) == ""
+    assert progress == [] and not list(tmp_path.rglob("phase-bonds"))

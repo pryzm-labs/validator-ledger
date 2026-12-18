@@ -445,10 +445,12 @@ def capture_stake_pools(root, profile, history, epochs, progress):
 
 
 def capture_phase_bonds(root, profile, history, progress):
-    """Phase bonds backing the validator's identities. Only a failed read adds a note."""
-    from .practical_phase_bonds import capture_bonds
+    """Phase bonds backing the validator's identities. Only a failed read adds a note. A public example has none."""
+    from . import practical_phase_bonds as phase_bonds
+    if profile.get("public_example"):
+        return ""
     progress("Checking for Phase bonds")
-    result = capture_bonds(root, profile, history)
+    result = phase_bonds.capture_bonds(root, profile, history)
     problem = result.get("problem")
     return ("Phase bond not checked." + (f" {problem}." if problem else "")) if result["unchecked"] else ""
 

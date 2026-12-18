@@ -326,14 +326,17 @@ def bond_lamports_by_month(root, profile):
 
 
 def receipt(root, vote):
-    """What a statement receipt pins of the bonds: the saved evidence and the operator's choices. None before a
-    capture; a damaged file is named, so the receipt still differs from a sound one."""
-    pointer = _home(root, vote) / _STATE
-    if not pointer.exists():
+    """What a statement receipt pins of the bonds: each bond's events with the digest of the response each came
+    from, the transactions not yet read, and the operator's choices. Stable across fetches that find nothing new.
+    None before a capture; a damaged file is named, so the receipt still differs from a sound one."""
+    if not saved(root, vote):
         return None
     try:
-        return dict(evidence=json.loads(pointer.read_bytes())["evidence"], choices=_choices(root, vote))
+        state, choices = _load(root, vote), _choices(root, vote)
     except DamagedSave as exc:
         return dict(damaged=str(exc))
-    except (OSError, ValueError, KeyError, TypeError):
-        return dict(damaged=str(DamagedSave()))
+    def pinned(bond):
+        return dict(account=bond["account"], wallet=bond["wallet"], identity=bond["identity"],
+                    events=sorted(bond["events"], key=lambda e: (e["at"], e["signature"])),
+                    pending=sorted(bond["pending"]), unreadable=sorted(bond["unreadable"]))
+    return dict(choices=choices, bonds=[pinned(b) for b in sorted(state["bonds"].values(), key=lambda b: b["account"])])

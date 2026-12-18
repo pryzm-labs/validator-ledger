@@ -67,6 +67,8 @@ Reports & evidence offers:
 | Local revenue evidence index | The statement with its source references |
 | Private personal contribution report | Your stake by epoch, wallet records and the reductions they cause |
 
+Each statement export names a local input receipt, saved under its SHA-256 digest in the workspace. It lists the inputs behind the figures, including the saved Phase bond evidence and your choices about found bonds, so a changed choice gives a new receipt.
+
 The evidence index and the contribution report name your vote account, wallets and sources. Treat them as private. CSV cells that start with `=`, `+`, `-` or `@` and are not numbers are prefixed so spreadsheets do not run them as formulas.
 
 ## The local server

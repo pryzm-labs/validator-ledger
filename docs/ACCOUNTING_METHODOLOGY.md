@@ -103,7 +103,7 @@ Refundable deposits (USD) is a monthly cost with its own rules.
 - A month's own entry, including `0`, replaces a Phase bond's figure for that month.
 - It counts in Expenses, Operating PnL and PnL after operator time in every view.
 - It is not counted in the break-even figures, or in the invoice total the Capital page uses. The Capital page's SOL results count a Phase bond's own SOL in its months, not its USD figure converted at the month's price.
-- The expense breakdown shows a Refundable deposits column only when a month has one, and the monthly and annual downloads include it.
+- The expense breakdown shows a Refundable deposits column only when a month has one, and the monthly and annual downloads and the printable statement's operating inputs include it.
 
 **Phase bonds.** Each fetch looks for Phase Delegation bonds registered to any identity your validator used in the period. A found bond appears as a notice on the Monthly ledger asking "Count it as a refundable deposit?". It counts only once you choose "It's mine", or when its funding wallet is registered on **Your stake → Wallets** with ownership dates that cover the posting. An unconfirmed bond changes no result; its months carry the note "Phase bond found, not confirmed", except a month with its own Refundable deposits entry, which the bond can't change.
 

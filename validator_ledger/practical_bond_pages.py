@@ -59,7 +59,8 @@ def month_notes(found, period):
             continue
         for event in bond["events"]:
             month = _month(event["at"])
-            note = ELSEWHERE_NOTE if event["elsewhere"] else UNRECOGNISED_NOTE if event["kind"] == "unrecognised" else ""
+            unrecognised = event["kind"] == "unrecognised"
+            note = ELSEWHERE_NOTE if event["elsewhere"] else UNRECOGNISED_NOTE if unrecognised else ""
             if note and month in period and note not in notes.setdefault(month, []):
                 notes[month].append(note)
     return notes

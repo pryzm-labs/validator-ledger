@@ -134,6 +134,7 @@ Each fetch reads the public Solana RPC, read-only, for Phase Delegation bonds. T
 - **Amounts.** For each bond, the app reads its transactions and takes the funding wallet's whole SOL change in each one, network fee included. The original responses are kept as evidence.
 - **Prices.** Postings and refunds are valued with the hourly SOL/USD prices under Market prices. See [Refundable deposits](ACCOUNTING_METHODOLOGY.md#refundable-deposits).
 - **Limits.** The chain lists only open bonds, so a bond dissolved before the app first saw it can't be found. A refund paid to a different wallet isn't counted automatically. Only the bond's first posting counts: a later transaction that lowers the funding wallet's SOL by more than its fee is not recognised and leaves its month unknown. A transaction that can't be read after three tries leaves its month unknown.
+- **Public examples.** A public example validator is never checked for Phase bonds.
 - **A failed read.** If the read fails, the fetch says "Phase bond not checked." and nothing changes. It is never treated as no bond. Each check also saves when it ran and whether it worked, with no amounts, so the Monthly ledger keeps saying "Phase bond not checked." until a check succeeds.
 
 ### Kamino
