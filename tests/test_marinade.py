@@ -219,7 +219,7 @@ def test_a_failed_read_is_listed_and_earlier_files_are_kept(tmp_path):
 
 
 
-def test_only_a_saved_auction_or_a_complete_index_counts_as_checked(tmp_path):
+def test_only_a_saved_auction_or_a_complete_listing_index_counts_as_checked(tmp_path):
     roots = {}
     for name in ("offline", "listed", "empty", "saved"):
         roots[name] = tmp_path / name
@@ -232,8 +232,11 @@ def test_only_a_saved_auction_or_a_complete_index_counts_as_checked(tmp_path):
     listed = Reader({INDEX: (200, index("899.10", "900.10"))})
     assert marinade.capture_auctions(roots["listed"], VOTE, [900], read=listed) == {"saved": 0, "failed": [899, 900]}
     assert marinade.auctions_checked(roots["listed"], VOTE)
-    marinade.capture_auctions(roots["empty"], VOTE, [900], read=Reader({INDEX: (200, index())}))
-    assert marinade.auctions_checked(roots["empty"], VOTE)
+    # An index listing no auctions at all confirms nothing: a gap named like an unreachable index.
+    empty = marinade.capture_auctions(roots["empty"], VOTE, [900], read=Reader({INDEX: (200, index())}))
+    assert empty == {"saved": 0, "failed": [899, 900]}
+    assert not marinade.auctions_checked(roots["empty"], VOTE)
+    assert marinade.bond_lamports(roots["empty"], VOTE, [900]) == {900: ("retrieval failed", None)}
     # Once an auction is saved, a later failed index leaves those epochs failed and named, not unchecked.
     marinade.capture_auctions(roots["saved"], VOTE, [900], read=publish({"900.10": results(900, entry(VOTE))}))
     marinade.capture_auctions(roots["saved"], VOTE, [905], read=Reader({INDEX: OSError("offline")}))

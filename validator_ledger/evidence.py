@@ -8,6 +8,7 @@ import os
 import re
 import sys
 import tempfile
+import zlib
 from pathlib import Path
 
 from . import onchain
@@ -70,8 +71,11 @@ def check_text(body):
 def screen_evidence(data):
     check_text(data)
     if data.startswith(b"\x1f\x8b"):
-        with gzip.GzipFile(fileobj=io.BytesIO(data)) as stream:
-            content = stream.read(32_000_001)
+        try:
+            with gzip.GzipFile(fileobj=io.BytesIO(data)) as stream:
+                content = stream.read(32_000_001)
+        except (OSError, EOFError, zlib.error) as exc:   # corrupt or cut short: refused like any bad evidence
+            raise AdmissionError("Unreadable compressed evidence") from exc
         if len(content) > 32_000_000:
             raise AdmissionError("Oversized compressed evidence")
         check_text(content)

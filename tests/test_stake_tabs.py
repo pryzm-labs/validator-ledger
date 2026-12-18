@@ -565,6 +565,8 @@ def test_by_epoch_lists_the_bond_and_lst_rows(stake):
     note = "Marinade bond not checked yet: fetch historical data to check it."
     row = provider_row(page, BOND)
     assert '<span class="status status-uncounted">Not counted</span> not checked' in row and note in row
+    # No amount was read, so the stake cell shows none rather than a zero beside "Not counted".
+    assert row.split("</td>")[1] == "<td>—", row
     assert "Marinade auction results" not in row       # nothing came from Marinade yet
     assert note in plain(web.get("/stake").decode())
     # Without a saved pool the LST row says so, not that wallets are missing.
