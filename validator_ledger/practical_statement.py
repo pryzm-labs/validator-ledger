@@ -280,7 +280,7 @@ def statement(root, profile, history, mode="A", attribution=None, *, covered_onl
         own = inputs.get(month, finance.default_month(month))
         # A month without its own entry follows the recurring values; the labels say which inputs did.
         manual, used = finance.effective_month(own, recurring)
-        cost = finance.calculate_month(manual, row["net_usd"], gross_usd=base_gross)
+        cost = finance.calculate_month(manual, row["net_usd"], gross_usd=base_gross, bond_usd=finance.ZERO)
         row.update(cost)
         row.update({k: decimal_or_none(manual.get(k)) for k in finance.EXPENSE_FIELDS})
         # The invoice column holds only an invoice entered for this month.

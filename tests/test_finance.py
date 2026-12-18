@@ -6,6 +6,9 @@ from decimal import Decimal
 import pytest
 
 from validator_ledger import practical_finance as finance
+from validator_ledger.dashboard_profile import InputError
+
+D = Decimal
 
 
 def entered(**changes):
@@ -286,3 +289,47 @@ def test_validation_errors_name_their_field():
     assert field_of(finance._currency_receipt, dict(receipt, amount="-5")) == "amount"
     assert field_of(finance._currency_receipt, dict(receipt, amount="5", evidence="")) == "evidence"
     assert field_of(finance._currency_receipt, dict(receipt, amount="5", invoice_date="2999-01-01")) == "invoice_date"
+
+
+def test_a_deposit_is_a_signed_cost_that_blank_leaves_out():
+    base = dict(month="2025-03", mainnet_usd="100", testnet_usd="0", management_usd="0", rpc_software_usd="0", other_usd="0")
+    put = finance.calculate_month(dict(base, deposits_usd="4000"), "10000")
+    back = finance.calculate_month(dict(base, deposits_usd="-4000"), "10000")
+    none = finance.calculate_month(base, "10000")
+    assert put["known_expenses_usd"] == D("4100") and put["operating_surplus_usd"] == D("5900")
+    assert back["known_expenses_usd"] == D("-3900") and back["operating_surplus_usd"] == D("13900")
+    assert none["missing_expenses"] == [] and none["deposits_usd"] == 0 and none["deposit_source"] == ""
+
+
+def test_own_entry_replaces_the_bond_figure_and_zero_counts():
+    base = dict(month="2025-03", mainnet_usd="0", testnet_usd="0", management_usd="0", rpc_software_usd="0", other_usd="0")
+    assert finance.calculate_month(base, "100", bond_usd=D("40"))["known_expenses_usd"] == D("40")
+    zero = finance.calculate_month(dict(base, deposits_usd="0"), "100", bond_usd=D("40"))
+    assert zero["known_expenses_usd"] == 0 and zero["deposit_source"] == "entered"
+    unknown = finance.calculate_month(base, "100", bond_usd=None)
+    assert unknown["operating_surplus_usd"] is None and "Missing Refundable deposits (USD)." in unknown["gaps"]
+
+
+def test_deposits_leave_break_even_unchanged():
+    base = dict(month="2025-03", mainnet_usd="0", testnet_usd="0", management_usd="0", rpc_software_usd="0",
+                other_usd="0", workload_basis="weekly", weekly_hours="10")
+    plain = finance.calculate_month(base, "5000")
+    refund = finance.calculate_month(dict(base, deposits_usd="-2000"), "5000")
+    assert refund["break_even_hours_month"] == plain["break_even_hours_month"]
+    assert refund["operating_surplus_usd"] == D("7000")
+    assert refund["economic_profit_usd"] == plain["economic_profit_usd"] + D("2000")
+
+
+def test_a_deposit_rejects_text_and_is_never_recurring():
+    with pytest.raises(InputError):
+        finance._row(dict(month="2025-03", deposits_usd="-1e3"))
+    assert "deposits_usd" not in finance.RECURRING_FIELDS
+    assert "deposits_usd" not in finance.EXPENSE_FIELDS
+
+
+def test_recurring_values_do_not_carry_a_deposit():
+    own = finance.default_month("2025-03")
+    recurring = finance.recurring_values(dict(mainnet_usd="50"))
+    out, used = finance.effective_month(own, recurring)
+    assert used == ["mainnet_usd"]
+    assert out["deposits_usd"] == ""
