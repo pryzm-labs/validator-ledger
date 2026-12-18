@@ -158,6 +158,19 @@ def submit(app, p, fields, files):
             finance.save_month(root, finance.settle_time(fields, finance.read_recurring(root)))
         write_profile(root, p)
         return f'/monthly?month={fields["month"]}&saved={fields["month"]}#month-{fields["month"]}'
+    elif action == "p-phase-bond":
+        from .practical_phase_bonds import DamagedSave, bonds, save_choice, saved
+        choice = fields.get("choice", "")
+        if choice not in {"mine", "not-mine"}:
+            raise InputError("Choose It's mine or Not mine.")
+        try:
+            if not saved(root, p["vote"]) or fields.get("account", "") not in {b["account"] for b in bonds(root, p["vote"])}:
+                raise InputError("Choose a Phase bond shown on this page.")
+            save_choice(root, p["vote"], fields["account"], choice == "mine")
+        except DamagedSave as exc:   # left as it is, so a backup can replace it
+            raise InputError(f"{exc}, so the choice wasn’t saved.") from None
+        write_profile(root, p)
+        return "/monthly#months"
     elif action == "p-recurring":
         # The form carries every recurring field, so a save replaces the record.
         finance.save_recurring(root, {key: fields[key] for key in finance.RECURRING_FIELDS if key in fields})

@@ -170,6 +170,7 @@ p:last-child { margin-bottom: 0 }
 .notice,.report-note { background: var(--warn-bg); padding: 11px 15px; border: 1px solid var(--warn-border);
   border-radius: var(--radius); margin: 12px 0 17px; color: var(--warn-text); font-size: var(--size-2) }
 .notice a,.report-note a { color: var(--warn-text) }
+.bond-notice p { margin: 0 0 8px }
 details { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); padding: 10px 14px; margin: 10px 0 }
 summary { cursor: pointer; color: var(--text); font-weight: 600; font-size: var(--size-2) }
 /* Folding sections share the rail's chevron instead of the browser's triangle. */

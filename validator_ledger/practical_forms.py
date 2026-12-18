@@ -25,6 +25,7 @@ STORES = {
     "p-wallet": "wallets", "p-stake": "manual", "p-provider-observation": "provider-epochs", "p-sfdp": "sfdp",
     "p-capital-cost": "capital-inputs", "p-capital-override": "capital-inputs",
     "p-capital-position": "kamino-positions", "p-capital-include": "kamino-positions",
+    "p-phase-bond": "phase-bonds",
 }
 
 HISTORICAL = {"p-thresholds", "p-map", "p-unmap", "p-payer", "p-stake"}
@@ -42,6 +43,8 @@ def home(action, fields):
         return "monthly", {"month": fields.get("month", "")}
     if action == "p-recurring":
         return "monthly", {"edit": "recurring"}
+    if action == "p-phase-bond":
+        return "monthly", {}
     if action in {"p-period", "appearance"}:
         return "settings", {}
     if action in HISTORICAL:
