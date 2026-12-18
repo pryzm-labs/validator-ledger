@@ -126,6 +126,16 @@ A stake fetch ends with three steps, each shown in the progress list:
 
 Each step reports its own gaps, for example "Marinade auction results: 1 epoch missing." or "Liquid staking token history: no gaps." A source that fails is recorded as failed, never as zero, and earlier saved results stay. Public example validators skip these steps.
 
+### Phase bonds
+
+Each fetch reads the public Solana RPC, read-only, for Phase Delegation bonds. The program is `bndADGARNXWHPt1kucaTgd1De47DZt1pKrdWk5R9owM`.
+
+- **Finding bonds.** `getProgramAccounts` lists the program's 90-byte bond accounts. The app keeps those registered to any identity your validator used in the period.
+- **Amounts.** For each bond, the app reads its transactions and takes the funding wallet's whole SOL change in each one, network fee included. The original responses are kept as evidence.
+- **Prices.** Postings and refunds are valued with the hourly SOL/USD prices under Market prices. See [Refundable deposits](ACCOUNTING_METHODOLOGY.md#refundable-deposits).
+- **Limits.** The chain lists only open bonds, so a bond dissolved before the app first saw it can't be found. A refund paid to a different wallet isn't counted automatically. A transaction that can't be read after three tries leaves its month unknown.
+- **A failed read.** If the read fails, the fetch says "Phase bond not checked." and nothing changes. It is never treated as no bond.
+
 ### Kamino
 
 - **Discovery** reads Kamino's list of supported pairs, the wallet's current positions in each market, and up to four pages of 500 wallet events. Pairs are a liquid staking token supported here against SOL debt.

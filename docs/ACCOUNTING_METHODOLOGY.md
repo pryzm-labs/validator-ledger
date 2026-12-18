@@ -83,6 +83,7 @@ You enter costs in USD on the Monthly ledger:
 | Management fee | An actual invoice, or a fallback percentage of gross revenue |
 | RPC and software | |
 | Other operating expenses | |
+| Refundable deposits | Money put up that comes back later, such as a Phase bond. See [Refundable deposits](#refundable-deposits) |
 
 A blank cost is unknown. Enter `0` when there was none. A month with any unknown cost has no operating result, though the known subtotal is still shown.
 
@@ -91,6 +92,29 @@ A blank cost is unknown. Enter `0` when there was none. A month with any unknown
 ### The fallback management fee
 
 When there is no invoice, you can enter the fee as a percentage of **gross revenue in USD**. It needs a complete, non-negative gross value for the month; otherwise the fee stays unknown. An actual invoice always wins, even an invoice of `0`. The percentage is always charged on recorded gross revenue, including in the results without your stake, so the fee does not change between views.
+
+### Refundable deposits
+
+Refundable deposits (USD) is a monthly cost with its own rules.
+
+- Enter a positive figure for money put up and a negative one, with a minus sign, for money returned.
+- A blank means none. It never makes a month's costs unknown, unlike the other costs.
+- It is never a recurring value. It belongs to the month you enter it in.
+- A month's own entry, including `0`, replaces a Phase bond's figure for that month.
+- It counts in Expenses, Operating PnL and PnL after operator time in every view.
+- It is not counted in the break-even figures, or in the invoice total the Capital page uses.
+- The expense breakdown shows a Refundable deposits column only when a month has one, and the monthly and annual downloads include it.
+
+**Phase bonds.** Each fetch looks for Phase Delegation bonds registered to any identity your validator used in the period. A found bond appears as a notice on the Monthly ledger asking "Count it as a refundable deposit?". It counts only once you choose "It's mine", or when its funding wallet is registered on **Your stake → Wallets** with ownership dates that cover the posting. An unconfirmed bond changes no result; its months carry the note "Phase bond found, not confirmed".
+
+The amount of a posting or refund is the funding wallet's whole SOL change in that transaction, network fee included. A posting is valued at the SOL/USD hourly close for its hour. A refund is valued at the posting's price up to the amount posted, and any excess at the price for the refund's hour. If a price is missing, that month's deposit, and so its operating result, is unknown and the missing price is named.
+
+Limits:
+
+- A bond that was dissolved and closed before the app first saw it can't be found, because the chain lists only open bonds. Enter it by hand in that month's Refundable deposits.
+- A refund paid to a wallet other than the one that posted the bond isn't counted automatically. The notice says so, and you can enter it by hand.
+- The rule for spotting such a refund comes from how the program is designed, not from a large sample of real refunds.
+- A refund not yet read, or a transaction that can't be read after three tries, leaves its month unknown, not zero.
 
 ### Recurring values
 
@@ -108,7 +132,7 @@ Recurring values are not copied into months, so changing one changes every month
 
 | Result | Calculation |
 |---|---|
-| Operating PnL (operating surplus) | Net protocol revenue in USD less all monthly costs |
+| Operating PnL (operating surplus) | Net protocol revenue in USD less all monthly costs, including refundable deposits |
 | PnL after operator time (economic profit) | Operating PnL less the imputed value of your time |
 
 Imputed time is not a payment. It shows what the work would have cost at a market rate.

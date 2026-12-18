@@ -58,6 +58,10 @@ A Marinade bond is SOL you lock with Marinade as a guarantee. It is staked to yo
 - **After the list has been read.** A saved auction that doesn't list your validator, or lists no bond, means no bond in that epoch. An epoch with no published auction is missing history, and an auction that couldn't be read is a failed fetch. Either one leaves the bond unknown and the month partial. If every saved auction in the period shows no bond, epochs without an auction count as no bond too, so an operator without a bond never gets partial months.
 - **Switches and records.** The bond is direct stake: it drops out when direct stake is not selected. A saved record on **By epoch** wins over Marinade's figure.
 
+### Phase bond
+
+A Phase bond's SOL is staked through jphaseLST with another validator. It is not stake on your validator, and it is not removed in the results without your stake. It is handled as a refundable deposit in your costs. See [Accounting methodology](ACCOUNTING_METHODOLOGY.md#refundable-deposits).
+
 ### Validator LST
 
 A validator LST is the token of a stake pool that stakes only with your validator. Tokens in your registered wallets count as your stake.

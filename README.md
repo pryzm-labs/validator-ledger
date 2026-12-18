@@ -15,6 +15,7 @@ It can also estimate what the validator would have earned without your own stake
 - **Earnings per epoch:** inflation commission, MEV commission and block fees, cross-checked between sources. Conflicting reports are kept, not silently merged.
 - **Network costs:** vote transaction fees and validator admission tickets, counted in the period they serve.
 - **Your costs:** infrastructure, RPC and software, other costs and the management fee, entered once as recurring values and adjusted per month where needed.
+- **Refundable deposits:** money put up and returned, such as a Phase bond found on chain, which you confirm as yours and which counts in costs.
 - **Your time:** optional working hours and an hourly rate, shown separately as economic profit.
 - **USD values:** historical SOL prices, with gaps shown as gaps rather than as zero.
 - **Your stake:** your own wallets, stake directed through pools, your Marinade bond, single-validator liquid staking tokens, SFDP and Marinade matching, and Kamino positions, each shown with its sources and limits.
