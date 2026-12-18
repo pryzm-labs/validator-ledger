@@ -532,7 +532,8 @@ def test_a_bond_from_a_registered_wallet_asks_nothing(tmp_path, monkeypatch):
         save_wallet(root, profile["vote"], dict(address=WALLET, label="Synthetic", ownership_declaration="Synthetic",
                                                 start_date="2025-01-01"))
         shown = page()
-    assert NOTICE not in shown and UNCONFIRMED not in shown and "p-phase-bond" not in shown
+    assert NOTICE not in shown and UNCONFIRMED not in shown
+    assert "Count it as a refundable deposit?" not in shown   # only the folded list, where it can be undone
     assert "5,000.00" in breakdown_row(shown, "2025-02") and CONFIRMED in breakdown_row(shown, "2025-02")
 
 
@@ -806,3 +807,193 @@ def test_the_sol_return_keeps_an_unknown_bond_month_unknown_and_a_typed_deposit_
     typed = dict(bond_month, deposit_source="entered")
     assert capital._validator_returns_sol(typed, fixing, None, bond_lamports=25 * SOL)["operating_surplus_sol"] \
         == 10 - D(5100) / 200
+
+
+# The Phase bonds area on the Monthly ledger: one place for the question, the check, damaged files and the list.
+ELSEWHERE_NOTE = "Refund paid to another wallet, not counted"
+NOT_CHECKED = "Phase bond not checked."
+SHORT = WALLET[:4] + "…" + WALLET[-4:]
+
+
+def area(page):
+    """The Phase bonds area, which sits above the Months table."""
+    start = page.index('id="phase-bonds"')
+    assert start < page.index('id="months"')
+    return page[start:page.index('id="months"')]
+
+
+def bond_list(page):
+    return area(page)[area(page).index("<details"):]
+
+
+def add_elsewhere_refund(root, profile):
+    state = bonds._load(root, profile["vote"])
+    state["bonds"][BOND]["events"].append(dict(kind="returned", lamports=25 * SOL, at=APR_REFUND, signature="x",
+                                               elsewhere=True))
+    bonds._store(root, profile["vote"], state)
+
+
+def test_a_confirmed_bond_whose_refund_went_elsewhere_says_so(tmp_path, monkeypatch):
+    from tests.server import local_server
+
+    with local_server(tmp_path / "home") as web:
+        root, profile, page = ledger(tmp_path, monkeypatch, web, refund=False)
+        add_elsewhere_refund(root, profile)
+        web.post("/monthly", "p-phase-bond", dict(choice="mine"))
+        shown = page()
+    assert NOTICE not in shown
+    assert ("Phase bond from wallet " + SHORT + ": its refund was paid to another wallet; enter it by hand if it was "
+            "yours.") in area(shown)
+    assert ELSEWHERE_NOTE in breakdown_row(shown, "2025-04")
+    # The wallet never got it back, so the bond is still held at the period's end.
+    assert CONFIRMED + " · still held" in breakdown_row(shown, "2025-04")
+    assert ELSEWHERE_NOTE not in breakdown_row(shown, "2025-02")
+
+
+def test_a_workspace_never_checked_shows_no_bond_area(tmp_path, monkeypatch):
+    from html import unescape
+    from tests.server import local_server
+    from tests.test_monthly_ledger import build
+
+    import shutil
+    from validator_ledger.dashboard_profile import read_profile
+
+    with local_server(tmp_path / "home") as web:
+        root = tmp_path / "ledger"
+        build(web, root)   # the build's fetch checks for bonds and finds none
+        found_none = unescape(web.get("/monthly").decode())
+        shutil.rmtree(bonds._dir(root, read_profile(root)["vote"]))
+        never = unescape(web.get("/monthly").decode())
+    for shown in (found_none, never):
+        assert 'id="phase-bonds"' not in shown and "Phase bond" not in shown
+
+
+def test_a_refused_first_check_says_not_checked(tmp_path, monkeypatch):
+    import shutil
+    from html import unescape
+    from tests.server import local_server
+    from tests.test_monthly_ledger import build
+    from validator_ledger.dashboard_profile import read_profile
+
+    with local_server(tmp_path / "home") as web:
+        root = tmp_path / "ledger"
+        build(web, root)
+        chain = Chain()
+        chain.fail = RPC_ERRORS[0]("refused")
+        vote = read_profile(root)["vote"]
+        shutil.rmtree(bonds._dir(root, vote))   # no bond state saved before
+        assert bonds.capture_bonds(root, read_profile(root), HISTORY, call=chain)["unchecked"] is True
+        assert not bonds.saved(root, vote)
+        shown = unescape(web.get("/monthly").decode())
+        # A later check that works clears it.
+        chain.fail = None
+        chain.accounts = {}
+        bonds.capture_bonds(root, read_profile(root), HISTORY, call=chain)
+        cleared = unescape(web.get("/monthly").decode())
+    assert NOT_CHECKED + " The chain couldn’t be read." in area(shown)
+    assert NOT_CHECKED not in cleared
+    record = (bonds._dir(root, vote) / "check.json").read_text()
+    assert "lamports" not in record and "SOL" not in record   # the time and the outcome only
+
+
+def test_a_refused_later_check_keeps_the_saved_bonds_and_says_not_checked(tmp_path, monkeypatch):
+    from tests.server import local_server
+
+    with local_server(tmp_path / "home") as web:
+        root, profile, page = ledger(tmp_path, monkeypatch, web)
+        assert NOT_CHECKED not in page()
+        chain = Chain()
+        chain.fail = RPC_ERRORS[0]("refused")
+        bonds.capture_bonds(root, profile, HISTORY, call=chain)
+        shown = page()
+    assert NOT_CHECKED + " The chain couldn’t be read." in area(shown)
+    assert NOTICE in area(shown)
+
+
+def test_damaged_bond_files_are_named_in_the_bond_area(tmp_path, monkeypatch):
+    from tests.server import local_server
+
+    for name in ("phase-bonds.json", "choices.json"):
+        with local_server(tmp_path / name / "home") as web:
+            root, profile, page = ledger(tmp_path / name, monkeypatch, web)
+            web.post("/monthly", "p-phase-bond", dict(choice="mine"))
+            (bonds._dir(root, profile["vote"]) / name).write_bytes(b"{broken")
+            shown = page()
+        assert f"The saved file {name} couldn’t be read, so Phase bonds aren’t counted." in area(shown)
+        assert CONFIRMED not in shown
+
+
+def test_the_bond_list_changes_a_rejected_bond_to_mine_and_back(tmp_path, monkeypatch):
+    from tests.server import local_server
+    from tests.test_monthly_ledger import FEBRUARY, cells
+
+    with local_server(tmp_path / "home") as web:
+        root, profile, page = ledger(tmp_path, monkeypatch, web)
+        web.post("/monthly?month=2025-02", "p-month", FEBRUARY)
+        web.post("/monthly", "p-phase-bond", dict(choice="not-mine"))
+        rejected = page()
+        web.post("/monthly", "p-phase-bond", dict(choice="mine"))
+        mine = page()
+        web.post("/monthly", "p-phase-bond", dict(choice="not-mine"))
+        again = page()
+    listed = bond_list(rejected)
+    assert "Phase bonds" in listed and "<details" in listed and " open" not in listed[:listed.index(">")]
+    for text in (SHORT, "5 February 2025", "25.00 SOL", "Not counted", "It's mine"):
+        assert text in listed
+    assert "Not mine" not in listed
+    assert cells(rejected, "2025-02")[4].startswith("3,250.00")
+    assert "Counted" in bond_list(mine) and "Not mine" in bond_list(mine) and "It's mine" not in bond_list(mine)
+    assert cells(mine, "2025-02")[4].startswith("8,250.00")
+    assert "-5,030.00" in breakdown_row(mine, "2025-04")
+    assert cells(again, "2025-02")[4].startswith("3,250.00")
+    assert bonds.bonds(root, profile["vote"])[0]["status"] == "rejected"
+
+
+def test_a_bond_counted_from_a_registered_wallet_can_be_marked_not_mine(tmp_path, monkeypatch):
+    import re
+    from tests.server import local_server
+    from tests.test_monthly_ledger import Controls
+
+    with local_server(tmp_path / "home") as web:
+        root, profile, page = ledger(tmp_path, monkeypatch, web)
+        save_wallet(root, profile["vote"], dict(address=WALLET, label="Synthetic", ownership_declaration="Synthetic",
+                                                start_date="2025-01-01"))
+        shown = page()
+        form = re.search(r'<form method="post" action="/action"[^>]*>(?:(?!</form>).)*'
+                         r'name="action" value="p-phase-bond".*?</form>', bond_list(shown), re.S).group(0)
+        assert Controls(form).forms["p-phase-bond"]["account"] == BOND
+        web.post("/monthly", "p-phase-bond", dict(choice="not-mine"))
+        after = page()
+    assert "Counted: wallet registered as yours" in bond_list(shown)
+    assert re.search(r'<button type="submit" name="choice" value="not-mine"[^>]*>Not mine</button>', form)
+    assert "5,000.00" not in breakdown(after) and CONFIRMED not in after
+    assert "Not counted" in bond_list(after)
+
+
+def test_a_month_with_its_own_deposit_has_no_unconfirmed_note(tmp_path, monkeypatch):
+    from tests.server import local_server
+
+    with local_server(tmp_path / "home") as web:
+        root, profile, page = ledger(tmp_path, monkeypatch, web)
+        web.post("/monthly?month=2025-02", "p-month", dict(deposits_usd="100"))
+        shown = page()
+    assert UNCONFIRMED not in month_row(shown, "2025-02")
+    assert UNCONFIRMED in month_row(shown, "2025-04")
+
+
+def test_an_unrecognised_bond_transaction_is_named_in_its_month(tmp_path, monkeypatch):
+    from tests.server import local_server
+
+    with local_server(tmp_path / "home") as web:
+        root, profile, page = ledger(tmp_path, monkeypatch, web, refund=False)
+        state = bonds._load(root, profile["vote"])
+        state["bonds"][BOND]["events"].append(dict(kind="posted", lamports=3 * SOL, at=APR_REFUND, signature="u",
+                                                   elsewhere=False))
+        bonds._store(root, profile["vote"], state)
+        web.post("/monthly", "p-phase-bond", dict(choice="mine"))
+        shown = page()
+    assert "Phase bond transaction not recognised" in breakdown_row(shown, "2025-04")
+    import re
+    deposit = re.findall(r"<td>(.*?)</td>", breakdown_row(shown, "2025-04"), re.S)[6]
+    assert deposit.startswith('<span class="muted" aria-label="Unavailable">—</span>')   # unknown, never a number
+    assert "Phase bond transaction not recognised" not in breakdown_row(shown, "2025-02")

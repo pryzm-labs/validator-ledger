@@ -54,6 +54,7 @@
 !/validator_ledger/page-swap.js
 !/validator_ledger/phase_bonds.py
 !/validator_ledger/practical_actions.py
+!/validator_ledger/practical_bond_pages.py
 !/validator_ledger/practical_capital.py
 !/validator_ledger/practical_capital_dashboard.py
 !/validator_ledger/practical_dashboard.py
