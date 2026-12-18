@@ -610,3 +610,52 @@ def test_a_damaged_choices_file_shows_an_error_and_is_kept(tmp_path, monkeypatch
     assert status == 400
     assert "The saved file choices.json couldn’t be read" in answer.decode()
     assert path.read_bytes() == b"{broken"
+
+
+def test_a_confirmed_bond_without_a_price_shows_as_missing_everywhere(tmp_path, monkeypatch):
+    import csv
+    import io
+    from tests.server import local_server
+    from tests.test_monthly_ledger import FEBRUARY, cells
+    from validator_ledger import practical_market_prices
+
+    with local_server(tmp_path / "home") as web:
+        root, profile, page = ledger(tmp_path, monkeypatch, web)
+        web.post("/monthly?month=2025-02", "p-month", FEBRUARY)
+        # No stored close for the posting or refund hour.
+        monkeypatch.setattr(practical_market_prices, "snapshot", lambda root, first, last: dict(
+            hourly={}, coverage=[], checkpoints={}))
+        web.post("/monthly", "p-phase-bond", dict(choice="mine"))
+        monthly, overview = page(), unescape_page(web.get("/overview"))
+        download = list(csv.DictReader(io.StringIO(web.get("/download?kind=monthly").decode())))
+    february = cells(monthly, "2025-02")
+    assert february[5].startswith("—")   # Operating PnL is unknown, never a number
+    assert "Missing Refundable deposits" in month_row(monthly, "2025-02")
+    assert "Refundable deposits" in overview
+    row = next(r for r in download if r["month"] == "2025-02")
+    assert row["operating_surplus_usd"] == "" and "Refundable deposits" in row["gaps"]
+    assert CONFIRMED in breakdown_row(monthly, "2025-02")
+
+
+def test_a_bond_month_that_nets_to_zero_still_names_the_bond(tmp_path, monkeypatch):
+    from tests.server import local_server
+    from validator_ledger import practical_market_prices
+
+    with local_server(tmp_path / "home") as web:
+        root, profile, page = ledger(tmp_path, monkeypatch, web, refund=False)
+        state = bonds._load(root, profile["vote"])
+        refund = int(datetime(2025, 2, 20, 12, 30, tzinfo=timezone.utc).timestamp())
+        state["bonds"][BOND]["events"].append(dict(kind="returned", lamports=25 * SOL, at=refund, signature="r",
+                                                   elsewhere=False))
+        bonds._store(root, profile["vote"], state)
+        hourly = prices(p=(FEB_POST, 200), r=(refund, 300))   # the refund is valued at the posting price: 0 net
+        monkeypatch.setattr(practical_market_prices, "snapshot", lambda root, first, last: dict(
+            hourly=hourly, coverage=[], checkpoints={}))
+        web.post("/monthly", "p-phase-bond", dict(choice="mine"))
+        shown = page()
+    assert "0.00" in breakdown_row(shown, "2025-02") and CONFIRMED in breakdown_row(shown, "2025-02")
+
+
+def unescape_page(body):
+    from html import unescape
+    return unescape(body.decode())

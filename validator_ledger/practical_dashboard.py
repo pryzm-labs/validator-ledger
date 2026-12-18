@@ -43,6 +43,13 @@ REPORT_VIEWS = {
 SOL = Decimal(10**9)
 PNL_FIELDS = {"operating_surplus_usd", "economic_profit_usd"}
 EXPENSE_LABELS = dict(zip(finance.EXPENSE_FIELDS, ("Mainnet", "Testnet", "Management fee", "RPC and software", "Other expenses")))
+# A month's missing costs: the invoice costs above, and a refundable deposit whose value is unknown.
+MISSING_LABELS = dict(EXPENSE_LABELS, **{finance.DEPOSIT_FIELD: "Refundable deposits"})
+
+
+def invoices_missing(row):
+    """Whether every invoice cost is missing; an unknown deposit doesn't count towards it."""
+    return all(key in row["missing_expenses"] for key in EXPENSE_LABELS)
 
 
 def heading(key):
@@ -212,9 +219,10 @@ def result_cells(row):
         missing = []
         if net is None:
             missing.append(stake_gap(row) or "complete revenue in USD")
-        all_expenses_missing = len(row["missing_expenses"]) == len(EXPENSE_LABELS)
-        missing.extend(["expense inputs"] if all_expenses_missing else
-                       [EXPENSE_LABELS[k] for k in row["missing_expenses"]])
+        all_expenses_missing = invoices_missing(row)
+        missing.extend((["expense inputs"] if all_expenses_missing else
+                        [EXPENSE_LABELS[k] for k in row["missing_expenses"] if k in EXPENSE_LABELS])
+                       + [MISSING_LABELS[k] for k in row["missing_expenses"] if k not in EXPENSE_LABELS])
         subtotal = row["operating_subtotal_usd"]
         partial = f"After known costs only · {subtotal:,.2f} USD. " if subtotal is not None and not all_expenses_missing else ""
         operating_cell += table_note(partial + "Missing " + ", ".join(missing))

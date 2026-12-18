@@ -10,7 +10,7 @@ from .dashboard_html import (button, grid, MONTH_PICKER_SCRIPT, PAGE_SWAP_SCRIPT
                              select_field as select, table_note)
 from .dashboard_profile import InputError
 from .dashboard_validators import short_vote
-from .practical_dashboard import (EXPENSE_LABELS, fmt, heading, management_cell, view_line,
+from .practical_dashboard import (MISSING_LABELS, invoices_missing, fmt, heading, management_cell, view_line,
                                   month_label, monthly_url, net_cell, panel, pnl_amount, result_cells, summary_table, table)
 
 # Every form lists costs in this order: the four infrastructure costs, then management.
@@ -166,7 +166,7 @@ def recurring_panel(root, rows, query, recurring, *, entered=None, error=""):
 
 def missing_inputs(row):
     """The costs and time the operator has still to enter for a month."""
-    items = [EXPENSE_LABELS[key] for key in row["missing_expenses"]]
+    items = [MISSING_LABELS[key] for key in row["missing_expenses"]]
     if row["labor_value_usd"] is None:
         items.append("Operator time")
     return items
@@ -216,11 +216,11 @@ def source_cell(row):
 def expenses_cell(row, unconfirmed=False):
     missing = row["missing_expenses"]
     found = table_note(UNCONFIRMED_NOTE) if unconfirmed else ""
-    if len(missing) == len(EXPENSE_LABELS):
+    if invoices_missing(row):
         return fmt(None, "known_expenses_usd") + found
     cell = fmt(row["known_expenses_usd"], "known_expenses_usd")
     if missing:
-        cell += table_note("Known costs only. Missing " + ", ".join(EXPENSE_LABELS[key] for key in missing))
+        cell += table_note("Known costs only. Missing " + ", ".join(MISSING_LABELS[key] for key in missing))
     return cell + found
 
 
@@ -394,8 +394,9 @@ def expense_breakdown(rows, *, unconfirmed=(), held=""):
     heads = ["Month", "Mainnet", "Testnet", "Management fee used", "RPC and software", "Other expenses", "Known expenses",
              "Operator time value"]
     # An unknown bond figure shows as missing, and a found bond shows where it would go.
-    deposits = any(r.get(finance.DEPOSIT_FIELD) or (finance.DEPOSIT_FIELD in r and r[finance.DEPOSIT_FIELD] is None)
-                   or r["month"] in unconfirmed for r in rows)
+    deposits = any(r.get(finance.DEPOSIT_FIELD) or r.get("deposit_source") == "bond"
+                   or (finance.DEPOSIT_FIELD in r and r[finance.DEPOSIT_FIELD] is None) or r["month"] in unconfirmed
+                   for r in rows)
     if deposits:
         heads.insert(6, "Refundable deposits")
     def cell(row, key, label):
@@ -406,6 +407,7 @@ def expense_breakdown(rows, *, unconfirmed=(), held=""):
         amount, source = row.get(finance.DEPOSIT_FIELD), row.get("deposit_source")
         if source == "entered":
             note = "Refundable: money put up or returned" if amount else ""
+        # A blank field never makes a deposit unknown, so an unknown figure can only come from a confirmed bond.
         elif source == "bond" or amount is None or row["month"] == held:
             note = BOND_NOTE + (" · still held" if row["month"] == held else "")
         else:
