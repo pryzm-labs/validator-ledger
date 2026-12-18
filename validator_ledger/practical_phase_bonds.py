@@ -1,0 +1,228 @@
+"""Phase bonds found by validator identity: capture, the operator's choices and USD per month.
+
+Every chain read is frozen with its request. ``bonds`` and ``bond_usd_by_month`` read only what was saved."""
+import base64
+import json
+from datetime import datetime, timezone
+from decimal import Decimal
+
+from . import practical_stake_sources as sources
+from . import validator_info
+from .allocation import months
+from .amounts import require
+from .claims import public_key
+from .dashboard_profile import save_json
+from .evidence import checked_blob, child
+from .phase_bonds import PROGRAM, bond_events, bond_filters, decode_bond
+from .practical_directed_history import RPC_ERRORS, _block_date, _rpc, _signature
+from .practical_stake import wallets
+
+PAGE_SIZE = 1000
+BOND_PAGES = 2      # signature pages per bond per fetch
+BOND_READS = 20     # transactions read per bond per fetch
+TX_OPTIONS = dict(encoding="jsonParsed", commitment="finalized", maxSupportedTransactionVersion=0)
+UNIT = Decimal(10**9)
+_STATE, _CHOICES = "phase-bonds.json", "choices.json"
+
+
+def _now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _dir(root, vote):
+    return sources.folder(root, vote, "phase-bonds")
+
+
+def _raw(root, vote):
+    return sources.folder(root, vote, "raw")
+
+
+def _load(root, vote):
+    """The saved state, or {} before the first capture. A damaged save raises ValueError."""
+    path = child(_dir(root, vote), _STATE)
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(checked_blob(_raw(root, vote), None, json.loads(path.read_bytes())["evidence"]))
+        require(data.get("vote") == vote, "Phase bond evidence scope mismatch")
+    except (OSError, KeyError, TypeError, AttributeError) as exc:
+        raise ValueError("The saved Phase bond file couldn’t be read") from exc
+    return data
+
+
+def _store(root, vote, data):
+    body = json.dumps(data, sort_keys=True, separators=(",", ":")).encode()
+    pin = sources.freeze(_raw(root, vote), body, {})["sha256"]
+    save_json(child(_dir(root, vote), _STATE), {"evidence": pin})
+
+
+def _identities(root, profile, history):
+    saved = validator_info.read(root, vote=profile["vote"]) or {}
+    found = {e.get("identity") for e in history.get("epochs", [])} | {saved.get("identity")}
+    return sorted(public_key(i) for i in found if i)
+
+
+def _lookup(raw, archive, identity, call):
+    rows, digest = call(raw, archive, "getProgramAccounts",
+                        [PROGRAM, dict(encoding="base64", commitment="finalized", filters=bond_filters(identity))])
+    require(isinstance(rows, list), "Invalid program account list")
+    for row in rows:
+        account = row["account"]
+        require(account["owner"] == PROGRAM and account["data"][1] == "base64", "Not a Phase bond account")
+        bond = decode_bond(base64.b64decode(account["data"][0], validate=True))
+        require(bond["identity"] == identity, "Phase bond for another identity")
+        yield public_key(row["pubkey"]), dict(bond, evidence=digest)
+
+
+def _scan(raw, archive, bond, call):
+    """Queue the bond account's new successful transactions. True once the scan reached the oldest."""
+    before, top = None, None
+    for _ in range(BOND_PAGES):
+        options = dict(commitment="finalized", limit=PAGE_SIZE, **({"until": bond["newest"]} if bond["newest"] else {}),
+                       **({"before": before} if before else {}))
+        rows, _ = call(raw, archive, "getSignaturesForAddress", [bond["account"], options])
+        require(isinstance(rows, list) and len(rows) <= PAGE_SIZE, "Invalid signature page")
+        for row in rows:
+            signature = _signature(row["signature"])
+            if row["err"] is None and signature not in bond["read"]:
+                bond["pending"].setdefault(signature, row["slot"])
+        top = top or (rows[0]["signature"] if rows else None)
+        if len(rows) < PAGE_SIZE:
+            bond["newest"] = top or bond["newest"]
+            return True
+        before = rows[-1]["signature"]
+    return False
+
+
+def _read(raw, archive, bond, call):
+    for signature in sorted(bond["pending"], key=bond["pending"].get)[:BOND_READS]:
+        tx, digest = call(raw, archive, "getTransaction", [signature, TX_OPTIONS])
+        require(tx["transaction"]["signatures"][0] == signature and tx["meta"]["err"] is None,
+                "Phase bond transaction mismatch")
+        bond["events"] += [dict(e, evidence=digest) for e in bond_events(tx, bond["account"], bond["wallet"])]
+        bond["read"].append(signature)
+        del bond["pending"][signature]
+
+
+def capture_bonds(root, profile, history, *, call=_rpc):
+    """Find the bonds backing the validator's identities and read each bond's transactions.
+
+    A failed lookup leaves the saved state as it was. A bond whose history is incomplete keeps its earlier events."""
+    vote = profile["vote"]
+    raw, started, archive = _raw(root, vote), _now(), []
+    try:
+        state = _load(root, vote) or dict(vote=vote, bonds={}, sources=[], checked_utc=None)
+    except ValueError:
+        return dict(found=0, unchecked=True)
+    try:
+        found = {}
+        for identity in _identities(root, profile, history):
+            found.update(_lookup(raw, archive, identity, call))
+    except RPC_ERRORS:
+        return dict(found=len(state["bonds"]), unchecked=True)
+    for account, bond in found.items():   # a closed bond is no longer listed but keeps its saved row
+        saved = state["bonds"].get(account)
+        state["bonds"][account] = dict(saved or dict(account=account, events=[], read=[], pending={}, newest=None,
+                                                     checked_utc=None), **bond)
+    unchecked = False
+    for bond in state["bonds"].values():
+        try:
+            complete = _scan(raw, archive, bond, call)
+            _read(raw, archive, bond, call)
+        except RPC_ERRORS:
+            complete = False
+        if complete and not bond["pending"]:
+            bond["checked_utc"] = started
+        else:
+            unchecked = True
+    state["sources"] += archive
+    state["checked_utc"] = None if unchecked else started
+    _store(root, vote, state)
+    return dict(found=len(state["bonds"]), unchecked=unchecked)
+
+
+def _choices(root, vote):
+    path = child(_dir(root, vote), _CHOICES)
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+def save_choice(root, vote, account, mine):
+    """Save the operator's answer for one found bond: True counts it, False leaves it out."""
+    require(public_key(account) in _load(root, vote).get("bonds", {}), "No Phase bond found at this address")
+    choices = dict(_choices(root, vote), **{account: bool(mine)})
+    save_json(child(_dir(root, vote), _CHOICES), choices)
+
+
+def _owned(registry, wallet, stamp):
+    day = _block_date(stamp).date().isoformat()
+    return any(w["address"] == wallet and (w.get("start_date") or "") <= day
+               and (not w.get("end_date") or day < w["end_date"]) for w in registry)
+
+
+def bonds(root, vote):
+    """Saved bonds with their events and status: confirmed, rejected or unconfirmed."""
+    choices, registry = _choices(root, vote), wallets(root, vote)
+    rows = []
+    for bond in sorted(_load(root, vote).get("bonds", {}).values(), key=lambda b: b["account"]):
+        events = sorted(bond["events"], key=lambda e: e["at"])
+        posted = [e["at"] for e in events if e["kind"] == "posted"]
+        choice = choices.get(bond["account"])
+        status = ("confirmed" if choice is True else "rejected" if choice is False
+                  else "confirmed" if posted and _owned(registry, bond["wallet"], posted[0]) else "unconfirmed")
+        rows.append(dict(account=bond["account"], wallet=bond["wallet"], identity=bond["identity"],
+                         tokens=bond["tokens"], events=events, status=status, checked_utc=bond["checked_utc"]))
+    return rows
+
+
+def _prices(root, hourly):
+    """The SOL/USD close for a timestamp's hour, from ``hourly`` or else the saved prices for that month."""
+    from .practical_market_prices import snapshot
+    other = {}
+
+    def price(stamp):
+        at = stamp // 3600 * 3600
+        quote = hourly.get(at)
+        if quote is None:
+            month = _block_date(at).strftime("%Y-%m")
+            if month not in other:
+                other[month] = (snapshot(root, month, month) or {}).get("hourly", {})
+            quote = other[month].get(at)
+        return Decimal(quote["price"]) if quote and quote.get("status") in ("observed", "carried") else None
+    return price
+
+
+def _usd(lamports, price):
+    return None if price is None else Decimal(lamports) * price / UNIT
+
+
+def bond_usd_by_month(root, profile, hourly):
+    """Confirmed bonds' USD per month in the period: postings positive, refunds negative, None when unpriced.
+
+    A refund up to the posted amount is valued at the posting's price, first posted first; any excess at its own."""
+    period, result, price_at = set(months(profile["start_month"], profile["end_month"])), {}, _prices(root, hourly)
+    for bond in bonds(root, profile["vote"]):
+        if bond["status"] != "confirmed":
+            continue
+        lots = []   # [lamports still posted, posting price]
+        for event in bond["events"]:
+            if event["elsewhere"]:
+                continue
+            price, left = price_at(event["at"]), event["lamports"]
+            if event["kind"] == "posted":
+                lots.append([left, price])
+                usd = _usd(left, price)
+            else:
+                usd = Decimal(0)
+                while left and lots:
+                    used = min(left, lots[0][0])
+                    usd = None if usd is None or lots[0][1] is None else usd - _usd(used, lots[0][1])
+                    left, lots[0][0] = left - used, lots[0][0] - used
+                    if not lots[0][0]:
+                        lots.pop(0)
+                if left:
+                    usd = None if usd is None or price is None else usd - _usd(left, price)
+            month = _block_date(event["at"]).strftime("%Y-%m")
+            if month in period:
+                so_far = result.get(month, Decimal(0))
+                result[month] = None if usd is None or so_far is None else so_far + usd
+    return result

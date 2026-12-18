@@ -217,6 +217,14 @@ def _missing_stake_sources(attribution, epochs, *, covered_only=False, mode="E")
     return list(missing)
 
 
+def _bond_usd(root, profile):
+    """Confirmed Phase bonds' USD per month, valued at the saved hourly SOL/USD closes."""
+    from .practical_market_prices import snapshot
+    from .practical_phase_bonds import bond_usd_by_month
+    market = None if profile.get("public_example") else snapshot(root, profile["start_month"], profile["end_month"])
+    return bond_usd_by_month(root, profile, (market or {}).get("hourly", {}))
+
+
 def statement(root, profile, history, mode="A", attribution=None, *, covered_only=None):
     if mode not in MODES:
         raise ValueError("Unknown statement view")
@@ -225,6 +233,7 @@ def statement(root, profile, history, mode="A", attribution=None, *, covered_onl
     offsets = {} if mode == "A" else reductions(history, attribution, mode, covered_only=covered_only)
     inputs = finance.read_months(root)
     recurring = finance.read_recurring(root)
+    bond_usd = _bond_usd(root, profile)
     rows = []
     for period in history["months"]:
         month = period["month"]
@@ -280,7 +289,7 @@ def statement(root, profile, history, mode="A", attribution=None, *, covered_onl
         own = inputs.get(month, finance.default_month(month))
         # A month without its own entry follows the recurring values; the labels say which inputs did.
         manual, used = finance.effective_month(own, recurring)
-        cost = finance.calculate_month(manual, row["net_usd"], gross_usd=base_gross, bond_usd=finance.ZERO)
+        cost = finance.calculate_month(manual, row["net_usd"], gross_usd=base_gross, bond_usd=bond_usd.get(month, finance.ZERO))
         row.update(cost)
         row.update({k: decimal_or_none(manual.get(k)) for k in finance.EXPENSE_FIELDS})
         # The invoice column holds only an invoice entered for this month.
