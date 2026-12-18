@@ -319,6 +319,8 @@ td a { overflow-wrap: break-word }
 .ledger-sections > details { margin: .6rem 0 }
 .ledger-sections > details > summary { font-weight: 600 }
 .expense-inputs { grid-template-columns: repeat(auto-fit,minmax(min(150px,100%),1fr)); align-items: end }
+.expense-inputs > .field-with-hint { align-self: start }
+.field-with-hint .hint { margin: 4px 0 0 }
 .cell-note { display: block; color: var(--text-muted); font-size: var(--size-1); line-height: 1.4 }
 .table-info:not([hidden]) { display: inline-flex; align-items: center; justify-content: center;
   min-width: 24px; min-height: 24px; margin: 0 0 0 .25em; padding: 0; border: 0;

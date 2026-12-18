@@ -565,8 +565,14 @@ def test_a_deposit_saved_through_the_month_form_lowers_operating_pnl(tmp_path):
     with local_server(tmp_path / "home") as web:
         build(web, tmp_path / "ledger")
         opened = web.get("/monthly?month=2025-02").decode()
-        assert 'name="deposits_usd"' in opened and "Refundable deposits (USD)" in opened
-        assert "Money put up as a deposit or bond. Enter money returned with a minus sign." in opened
+        assert 'name="deposits_usd"' in opened and opened.count("Refundable deposits") == 1
+        assert "(USD) (USD)" not in opened and "Refundable deposits (USD)" not in opened
+        hint = "Money put up as a deposit or bond. Enter money returned with a minus sign."
+        assert opened.count(hint) == 1
+        # The hint sits right after the deposit input, before the next field, and the input points to it.
+        block = opened[opened.index('name="deposits_usd"'):]
+        assert block.index(hint) < block.index("<label>")
+        assert 'aria-describedby="deposit-hint"' in opened and 'id="deposit-hint"' in opened
         start = opened.index('name="other_usd"', opened.index('"p-month"'))
         assert start < opened.index('name="deposits_usd"') < opened.index('name="management_usd"', start)
         web.post("/monthly?month=2025-02", "p-month", FEBRUARY)
@@ -586,8 +592,11 @@ def test_the_breakdown_has_no_deposit_column_when_none_were_entered(tmp_path):
         build(web, tmp_path / "ledger")
         web.post("/monthly?month=2025-02", "p-month", FEBRUARY)
         page = web.get("/monthly").decode()
+        web.post("/monthly?month=2025-02", "p-month", dict(FEBRUARY, deposits_usd="0"))
+        zero = web.get("/monthly").decode()
         recurring = web.get("/monthly?edit=recurring").decode()
     assert "Refundable deposits" not in page
+    assert '<th scope="col">Refundable deposits</th>' not in zero
     assert "deposits_usd" not in recurring and "Refundable deposits" not in recurring
 
 

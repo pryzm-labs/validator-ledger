@@ -274,6 +274,15 @@ def months_table(rows, recorded, *, open_month="", editor="", pending=(), in_per
             + scroll_table(f'<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>', heads, "Months") + '</div>')
 
 
+def deposit_field(entry):
+    """The refundable deposit input with its hint kept beside it, for screen readers too."""
+    hint = "deposit-hint"
+    return ('<div class="field-with-hint">'
+            + field("Refundable deposits", finance.DEPOSIT_FIELD, entry[finance.DEPOSIT_FIELD], "decimal", unit="USD",
+                    described_by=hint)
+            + f'<p class="hint" id="{hint}">Money put up as a deposit or bond. Enter money returned with a minus sign.</p></div>')
+
+
 def month_form(month, entry, *, recurring=None, entered=None, error=""):
     """The editor for one month: its costs, operator time and optional reporting work, then a currency conversion."""
     recurring = recurring or {}
@@ -313,10 +322,9 @@ def month_form(month, entry, *, recurring=None, entered=None, error=""):
             f'<h3>Costs this month (USD)</h3><p class="hint">{hint}</p>'
             '<div class="field-grid expense-inputs">'
             + ''.join(field(COST_LABELS[key], key, entry[key], "decimal", placeholder=hints.get(key, ""), unit="USD")
-                      + (field(heading(finance.DEPOSIT_FIELD), finance.DEPOSIT_FIELD, entry[finance.DEPOSIT_FIELD], "decimal",
-                               unit="USD") if key == "other_usd" else "")
+                      + (deposit_field(entry) if key == "other_usd" else "")
                       for key in COST_ORDER)
-            + '</div><p class="hint">Money put up as a deposit or bond. Enter money returned with a minus sign.</p><details class="input-disclosure"><summary>Management fee estimate and invoice notes</summary>'
+            + '</div><details class="input-disclosure"><summary>Management fee estimate and invoice notes</summary>'
             + grid(field(heading("management_estimate_pct"), "management_estimate_pct", entry["management_estimate_pct"],
                          "decimal", placeholder=hints.get("management_estimate_pct", ""), unit="%"),
                    *(edit_field(entry, k) for k in ("notes", "evidence"))) + '</details>'
