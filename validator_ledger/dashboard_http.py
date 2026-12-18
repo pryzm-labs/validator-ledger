@@ -10,6 +10,7 @@ from html import unescape
 import os
 from pathlib import Path
 import secrets
+import socket
 import tempfile
 from time import perf_counter
 from urllib.parse import parse_qsl, quote, unquote_plus, urlsplit
@@ -300,6 +301,14 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class Server(ThreadingHTTPServer):
+    # On Windows, address reuse would let two programs share a port; claim it exclusively there instead.
+    allow_reuse_address = os.name != "nt"
+
+    def server_bind(self):
+        if os.name == "nt":
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
     def __init__(self, address, handler, *, require_login=True):
         super().__init__(address, handler)
         self.password = secrets.token_urlsafe(32) if require_login else None

@@ -340,7 +340,8 @@ def startup_problem(exc, home, port):
         return f"The dashboard folder is inside a Git checkout: {home}. Choose a folder outside it with --home."
     if "another dashboard process" in text:
         return f"Another dashboard is already using this folder: {home}. Close it, or choose another folder with --home."
-    if isinstance(exc, OSError) and exc.errno == errno.EADDRINUSE:
+    # Windows reports a taken port with its own codes: WSAEADDRINUSE, or WSAEACCES when it is held exclusively.
+    if isinstance(exc, OSError) and exc.errno in {errno.EADDRINUSE, 10048, 10013}:
         return f"Port {port} is already in use. Choose another with --port."
     return "Could not open the local workspace. Check the directory permissions and loopback port."
 

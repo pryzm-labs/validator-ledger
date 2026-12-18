@@ -106,7 +106,8 @@ def reporting(fields):
         raise InputError("Choose a supported currency and recognition basis.")
     zone = fields.get("timezone", "UTC").strip()
     try:
-        ZoneInfo(zone)
+        if zone != "UTC":   # UTC needs no timezone database, which Windows doesn't have
+            ZoneInfo(zone)
     except (ZoneInfoNotFoundError, ValueError):
         raise InputError("Enter a valid IANA timezone, such as UTC or Europe/Madrid.") from None
     return dict(start_month=start, end_month=end, currency=fields["currency"], basis=fields["basis"],

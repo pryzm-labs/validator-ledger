@@ -451,6 +451,7 @@ def test_a_folder_is_listed_once_whatever_its_spelling(tmp_path, monkeypatch):
     root.mkdir(mode=0o700)
     first = remember(home, root)
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))      # what Windows reads for ~
     assert remember(home, "~/North") == first
     link = tmp_path / "alias"
     link.symlink_to(root)

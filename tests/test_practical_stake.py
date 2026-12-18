@@ -141,7 +141,9 @@ def test_missing_archived_vault_evidence_keeps_manual_epoch_and_baseline(tmp_pat
     record = sources.freeze(sources.folder(tmp_path, VOTE, "raw"), bot_sample([(public.WALLET, 220)]), {})
     sources.publish_bundle(tmp_path, VOTE, dict(vote=VOTE, epoch=740, sources={"bot": record},
                                                offset=100, issues=[]))
-    (sources.folder(tmp_path, VOTE, "raw") / record["sha256"]).unlink()
+    missing = sources.folder(tmp_path, VOTE, "raw") / record["sha256"]
+    missing.chmod(0o600)   # frozen evidence is read-only, which Windows won't delete
+    missing.unlink()
     save_stake(tmp_path, VOTE, dict(epoch=740, pools={"Vault": 900}, personal_active_lamports=100,
                                    evidence="Independent synthetic historical estimate"))
     row = report(tmp_path)

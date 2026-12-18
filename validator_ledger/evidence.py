@@ -5,6 +5,7 @@ import gzip
 import io
 import json
 import os
+import posixpath
 import re
 import sys
 import tempfile
@@ -24,7 +25,7 @@ def app_data(platform=sys.platform, env=os.environ, home=None):
     if platform == "win32":   # local, not roaming: the workspace stays on this computer
         return Path(env.get("LOCALAPPDATA") or home / "AppData/Local") / "Validator Ledger"
     xdg = env.get("XDG_DATA_HOME", "")
-    return (Path(xdg) if os.path.isabs(xdg) else home / ".local/share") / "validator-ledger"
+    return (Path(xdg) if posixpath.isabs(xdg) else home / ".local/share") / "validator-ledger"
 
 
 WINDOWS = os.name == "nt"

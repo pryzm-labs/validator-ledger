@@ -120,3 +120,19 @@ def test_every_text_file_is_read_and_written_as_utf8():
     unnamed = [f"{path.name}: {m.group(0)}" for path in sorted(package.glob("*.py"))
                for m in calls.finditer(path.read_text(encoding="utf-8")) if "encoding=" not in m.group(0)]
     assert unnamed == []
+
+
+def test_utc_needs_no_timezone_database(monkeypatch):
+    # Windows has no timezone database of its own; the app's period is always in UTC.
+    from zoneinfo import ZoneInfoNotFoundError
+    from validator_ledger import dashboard_profile
+    from validator_ledger.dashboard_profile import InputError, reporting
+
+    def missing(key):
+        raise ZoneInfoNotFoundError(key)
+
+    monkeypatch.setattr(dashboard_profile, "ZoneInfo", missing)
+    fields = dict(start_month="2025-01", end_month="2025-02", currency="USD", basis="earned", period_name="Period")
+    assert reporting(dict(fields, timezone="UTC"))["timezone"] == "UTC"
+    with pytest.raises(InputError, match="IANA timezone"):
+        reporting(dict(fields, timezone="Europe/Madrid"))
