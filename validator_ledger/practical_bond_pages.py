@@ -115,12 +115,13 @@ def bond_list(found):
                 esc(f"{Decimal(posted['lamports']) / 10**9:,.2f} SOL") if posted else "—", esc(status),
                 _choice(bond, choices)]
     summary = f"Phase bonds · {len(found)} found"
-    return (f'<details class="bond-list"><summary>{esc(summary)}</summary>'
+    return (f'<details class="bond-list" id="phase-bond-list"><summary>{esc(summary)}</summary>'
             + table(["Wallet", "Posted", "Amount", "Status", "Choice"], (row(b) for b in found)) + '</details>')
 
 
 def bond_area(state, period):
-    """The one place on the page for Phase bonds, or nothing when there is nothing to say."""
+    """What needs saying about Phase bonds above the Months table: a question, a failed check, a damaged file.
+    The list of every bond is folded away after the results (bond_list)."""
     lines = []
     check = state["check"]
     if check is not None and not check["ok"]:
@@ -133,6 +134,25 @@ def bond_area(state, period):
               if b["status"] == "confirmed" and _paid_elsewhere(b, period)]
     body = ''.join(f'<p class="notice">{esc(line)}</p>' for line in lines)
     body += ''.join(bond_notice(b, period) for b in state["found"] if b["status"] == "unconfirmed")
-    if state["found"]:
-        body += bond_list(state["found"])
     return f'<div class="bond-area" id="phase-bonds">{body}</div>' if body else ""
+
+
+AREA = "/monthly#phase-bonds"
+
+
+def bond_items(root, profile):
+    """Overview's needs-attention items for Phase bonds: a question waiting, a damaged file, a failed check."""
+    from .allocation import months
+    state, items = bond_state(root, profile), []
+    period = months(profile["start_month"], profile["end_month"])
+    if state["damaged"]:
+        items.append(("Action", state["damaged"], "Review Phase bonds", AREA))
+    # The same bonds that ask on the Monthly ledger: unanswered, and reaching the period.
+    waiting = sum(1 for b in state["found"] if b["status"] == "unconfirmed" and bond_notice(b, period))
+    if waiting:
+        items.append(("Action", "A Phase bond was found. Confirm whether it’s yours." if waiting == 1 else
+                      f"{waiting} Phase bonds were found. Confirm whether they’re yours.", "Review Phase bonds", AREA))
+    check = state["check"]
+    if check is not None and not check["ok"] and not state["damaged"]:
+        items.append(("Note", "Phase bonds weren’t checked in the last fetch.", "Fetch new data", "/settings#retrieval"))
+    return items

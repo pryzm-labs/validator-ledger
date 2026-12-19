@@ -303,6 +303,8 @@ def attention_items(root, profile, recorded, *, failure=None):
     items = [("Action", *failure)] if failure else []
     items += month_items(profile, recorded)
     if not profile.get("public_example"):
+        from .practical_bond_pages import bond_items
+        items += bond_items(root, profile)
         from .practical_directed_history import saved_wallet_history
         from .practical_provider_forms import pending_history_checks
         from .practical_stake import wallets

@@ -307,9 +307,10 @@ td a { overflow-wrap: break-word }
 .months-table tr.is-open > * { background: var(--surface-sunk) }
 /* Amounts line up on the right so signs and decimals align; words stay on the left. */
 .months-table :is(thead th, tbody td):nth-child(n+4),
+.revenue-table :is(thead th, tbody td):not(:first-child),
 .profit-table :is(thead th, tbody td):not(:first-child),
 #calendar-years :is(thead th, tbody td):nth-child(n+4) { text-align: end }
-.months-table tr.period-total > * { border-top: 2px solid var(--border-strong); font-weight: 600 }
+.months-table tr.period-total > *, .revenue-table tr.period-total > * { border-top: 2px solid var(--border-strong); font-weight: 600 }
 .months-table .month-editor > td { padding: 0; text-align: start; white-space: normal; background: var(--surface);
   border-bottom: 2px solid var(--border-strong) }
 .months-table .table-scroll { container-type: inline-size }

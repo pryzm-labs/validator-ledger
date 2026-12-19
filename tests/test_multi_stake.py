@@ -117,7 +117,7 @@ def test_financial_views_adjust_for_all_personal_stake_and_matching(tmp_path):
             assert b"3,620.00" in page
         earned = earned_section(web)
         assert earned == recorded_revenue
-        assert b"<summary>Earned revenue" in earned and b"18,000.00" in earned
+        assert "<h2>Earned revenue · SOL</h2>".encode() in earned and b"18,000.00" in earned
         assert b"Revenue view" not in earned and b"Estimated earned revenue breakdown" not in earned
         assert Decimal(exported(web, "monthly&mode=E")[0]["net_sol"]) == 160
         assert web.get("/download?kind=monthly") == recorded

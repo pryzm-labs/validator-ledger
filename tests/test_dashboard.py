@@ -34,7 +34,7 @@ def show_without_stake(web, on=True):
 
 def earned_section(web):
     """The Earned revenue section of the Monthly ledger."""
-    return web.get(EARNED_REVENUE).split(b'<details id="earned-revenue"')[1].split(b"</details>")[0]
+    return web.get(EARNED_REVENUE).split(b'<section class="panel" id="earned-revenue"')[1].split(b"</section>")[0]
 
 
 def exported(web, kind):
@@ -303,7 +303,7 @@ def test_stake_and_revenue_views_load_holdings_only_when_requested(tmp_path):
                 show_without_stake(web, on)
                 for page in ("/overview", MONTHLY_RESULTS):
                     assert (b'class="view-line"' in web.get(page)) == on
-            assert b"<summary>Earned revenue" in web.get(EARNED_REVENUE)
+            assert "<h2>Earned revenue · SOL</h2>".encode() in web.get(EARNED_REVENUE)
             assert b"Revenue scenarios" in web.get("/stake?view=scenarios")
             read.assert_not_called()
             evidence = web.get("/stake?holdings=1")
@@ -398,7 +398,7 @@ def test_monthly_profit_shows_fee_used_and_names_what_blocks_a_complete_result(t
         assert "After known costs only · 6,275.00 USD".encode() in overview
         assert b"Missing RPC and software" in overview and b"Needs operating result" in overview
         ledger = web.get(MONTHLY_RESULTS)
-        assert b"<summary>Expense breakdown" in ledger and b"<summary>Earned revenue" in ledger
+        assert b"<summary>Expense breakdown" in ledger and "<h2>Earned revenue · SOL</h2>".encode() in ledger
         assert "p-month" not in Forms(ledger).actions
         assert b"<th scope=\"col\">Management fee used" in ledger
         web.post(MONTHLY_EDIT, "p-month", dict(rpc_software_usd="0", monthly_hours=""))

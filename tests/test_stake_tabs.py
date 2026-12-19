@@ -234,7 +234,7 @@ def test_the_ledger_shows_the_recorded_workload_sections(stake):
     assert ('<details id="labor-scenarios"><summary>Break-even workload and annual compensation · recorded</summary>'
             in page)
     assert "Workload and compensation sensitivity" not in page and 'id="labor-sensitivity"' not in page
-    assert page.index('id="expenses"') < page.index('id="labor-scenarios"') < page.index('id="earned-revenue"')
+    assert page.index('id="earned-revenue"') < page.index('id="expenses"') < page.index('id="labor-scenarios"')
     section = page.split('id="labor-scenarios"')[1].split("</details>")[0]
     assert "<table" in section and "2025-02" in section
     # The panel says what it is for, ahead of its table.

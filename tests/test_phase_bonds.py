@@ -823,7 +823,10 @@ def area(page):
 
 
 def bond_list(page):
-    return area(page)[area(page).index("<details"):]
+    """The folded list of every found bond, with the page's other details after the results."""
+    start = page.rindex("<details", 0, page.index('id="phase-bond-list"'))
+    assert page.index('id="months"') < start
+    return page[start:page.index("</details>", start)]
 
 
 def add_elsewhere_refund(root, profile):
@@ -865,7 +868,7 @@ def test_a_workspace_never_checked_shows_no_bond_area(tmp_path, monkeypatch):
         shutil.rmtree(bonds._dir(root, read_profile(root)["vote"]))
         never = unescape(web.get("/monthly").decode())
     for shown in (found_none, never):
-        assert 'id="phase-bonds"' not in shown and "Phase bond" not in shown
+        assert 'id="phase-bonds"' not in shown and "Phase bond" not in shown and 'id="phase-bond-list"' not in shown
 
 
 def test_a_refused_first_check_says_not_checked(tmp_path, monkeypatch):
@@ -1050,3 +1053,56 @@ def test_a_public_example_never_checks_for_bonds(tmp_path, monkeypatch):
     progress = []
     assert page.capture_phase_bonds(tmp_path, dict(PROFILE, public_example=True), HISTORY, progress.append) == ""
     assert progress == [] and not list(tmp_path.rglob("phase-bonds"))
+
+
+def attention_panel(web):
+    from html import unescape
+    page = unescape(web.get("/overview").decode())
+    if 'id="needs-attention"' not in page:
+        return ""
+    start = page.index('id="needs-attention"')
+    return page[start:page.index("</section>", start)]
+
+
+BOND_ITEM = "A Phase bond was found. Confirm whether it’s yours."
+
+
+def test_a_found_bond_waiting_for_an_answer_is_on_the_overview(tmp_path, monkeypatch):
+    from tests.server import local_server
+
+    with local_server(tmp_path / "home") as web:
+        ledger(tmp_path, monkeypatch, web)
+        waiting = attention_panel(web)
+        web.post("/monthly", "p-phase-bond", dict(choice="mine"))
+        answered = attention_panel(web)
+    assert BOND_ITEM in waiting and 'href="/monthly#phase-bonds"' in waiting and "Review Phase bonds" in waiting
+    assert waiting.index("attention-action") < waiting.index(BOND_ITEM)   # an action, counted in the title
+    assert BOND_ITEM not in answered
+
+
+def test_a_failed_bond_check_and_a_damaged_bond_file_are_on_the_overview(tmp_path, monkeypatch):
+    from tests.server import local_server
+
+    with local_server(tmp_path / "home") as web:
+        root, profile, page = ledger(tmp_path, monkeypatch, web)
+        web.post("/monthly", "p-phase-bond", dict(choice="mine"))
+        chain = Chain()
+        chain.fail = RPC_ERRORS[0]("refused")
+        bonds.capture_bonds(root, profile, HISTORY, call=chain)
+        failed = attention_panel(web)
+        (bonds._dir(root, profile["vote"]) / "choices.json").write_bytes(b"{broken")
+        damaged = attention_panel(web)
+    assert "Phase bonds weren’t checked in the last fetch." in failed and 'href="/settings#retrieval"' in failed
+    assert "The saved file choices.json couldn’t be read, so Phase bonds aren’t counted." in damaged
+    assert 'href="/monthly#phase-bonds"' in damaged
+
+
+def test_a_public_example_lists_no_bond_items(tmp_path, monkeypatch):
+    from tests.server import local_server
+    from validator_ledger.dashboard_profile import read_profile, write_profile
+
+    with local_server(tmp_path / "home") as web:
+        root, profile, page = ledger(tmp_path, monkeypatch, web)
+        write_profile(root, {**read_profile(root), "public_example": True})
+        shown = attention_panel(web)
+    assert "Phase bond" not in shown

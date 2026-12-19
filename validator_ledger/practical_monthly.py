@@ -7,7 +7,7 @@ from .allocation import months
 from .dashboard_html import (button, grid, MONTH_PICKER_SCRIPT, PAGE_SWAP_SCRIPT, esc, form, submit_for, input_field as field, page_destination, scroll_table, status_label,
                              select_field as select, table_note)
 from .dashboard_profile import InputError
-from .practical_bond_pages import bond_area, bond_state, month_notes, still_held, touched
+from .practical_bond_pages import bond_area, bond_list, bond_state, month_notes, still_held, touched
 from .practical_dashboard import (MISSING_LABELS, invoices_missing, fmt, heading, management_cell, view_line,
                                   month_label, monthly_url, net_cell, panel, pnl_amount, result_cells, summary_table, table)
 
@@ -137,8 +137,17 @@ def recurring_form(values, *, editing, fill="", error=""):
     return intro + form("p-recurring", body, refill_values=False, swap=SAVE_SWAP)
 
 
-def recurring_panel(root, rows, query, recurring, *, entered=None, error=""):
-    """Recurring costs and time: a summary once set, the form while unset or being edited."""
+def recurring_needed(rows, query, recurring, error=""):
+    """Whether the recurring form belongs above the months: unset while a month has nothing entered. Editing keeps
+    it where it was, so the page does not jump; a refused save shows above the months."""
+    if error:
+        return True
+    return not recurring and (not rows or any(month_status(row)[0] == "Not started" for row in rows))
+
+
+def recurring_panel(root, rows, query, recurring, *, entered=None, error="", folded=False):
+    """Recurring costs and time: a summary once set, the form while unset or being edited. Folded when no month
+    uses it: every month has its own entry and nothing recurring is set."""
     blank = {key: finance.DEFAULTS.get(key, "") for key in finance.RECURRING_FIELDS}
     editing = query.get("edit") == "recurring"
     if recurring and not editing:
@@ -159,6 +168,8 @@ def recurring_panel(root, rows, query, recurring, *, entered=None, error=""):
         values.update(again)
         body = recurring_form(values, editing=bool(recurring), fill="" if recurring else fill_source(inputs),
                               error=error if again else "")
+    if folded:
+        return f'<details id="recurring"><summary>Recurring costs and time · not set</summary>{body}</details>'
     return f'<section class="panel" id="recurring"><h2>Recurring costs and time</h2>{body}</section>'
 
 
@@ -427,9 +438,27 @@ def expense_breakdown(rows, *, unconfirmed=(), held="", notes=None):
     return table(heads, (line(r) for r in rows))
 
 
+REVENUE_COLUMNS = (("inflation", "Inflation"), ("jito", "MEV"), ("leader", "Leader"), ("gross", "Gross"),
+                   ("vote_cost", "Vote fees"), ("vat", "Admission tickets"), ("net", "Net"), ("net_usd", "Net USD"))
+
+
 def earned_revenue(recorded):
-    return summary_table(recorded, ("month", "inflation", "jito", "leader", "gross", "vote_cost", "vat", "net", "net_usd",
-                                    "available_net_usd"))
+    """What the validator earned each month in SOL, by source, with the net in USD and a period total."""
+    if not recorded:
+        return '<p class="hint">No months in the reporting period.</p>'
+    heads = ["Month", *(label for _, label in REVENUE_COLUMNS)]
+    body = ''.join(f'<tr><th scope="row">{esc(month_label(row["month"]))}</th>'
+                   + ''.join(f'<td>{fmt(row.get(key), key)}</td>' for key, _ in REVENUE_COLUMNS) + '</tr>'
+                   for row in recorded)
+    # A period total needs every month; one unknown month leaves it incomplete.
+    totals = [model.complete_sum(row.get(key) for row in recorded) for key, _ in REVENUE_COLUMNS]
+    body += ('<tr class="period-total"><th scope="row">Period</th>'
+             + ''.join(f'<td>{INCOMPLETE if total is None else fmt(total, key)}</td>'
+                       for total, (key, _) in zip(totals, REVENUE_COLUMNS)) + '</tr>')
+    head = ''.join(f'<th scope="col">{esc(name)}</th>' for name in heads)
+    return ('<div class="period-table revenue-table">'
+            + scroll_table(f'<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>', heads, "Earned revenue")
+            + '</div>')
 
 
 def kamino_return(root, profile, history, recorded):
@@ -464,22 +493,31 @@ def page(root, profile, query, rows, recorded, history, *, mode, view_note, ente
     if saved in available:
         body += f'<p class="toast" role="status">{esc(month_label(saved))} saved.</p>'
     # The same whether or not a month is open, so nothing above the Months table moves when one opens or closes.
-    recurring_html = recurring_panel(root, rows, query, recurring, entered=entered, error=error)
-    body += recurring_html
+    needed = recurring_needed(rows, query, recurring, error)
+    recurring_html = recurring_panel(root, rows, query, recurring, entered=entered, error=error,
+                                     folded=not needed and not recurring)
+    if needed:
+        body += recurring_html
     covered = {row["month"] for row in rows}
     body += bond_area(state, available)
     body += panel("Months", months_table(rows, recorded, open_month=month, editor=editor, in_period=available,
                                          pending=[name for name in available if name not in covered],
                                          unconfirmed=unconfirmed), anchor="months")
+    body += panel("Earned revenue · SOL", earned_revenue(recorded), anchor="earned-revenue")
     sections = collapsed("expenses", "Expense breakdown · USD", expense_breakdown(rows, unconfirmed=unconfirmed, held=held,
                                                                               notes=month_notes(found, available)))
     sections += workload_sections(recorded)
-    sections += collapsed("earned-revenue", "Earned revenue", earned_revenue(recorded), opened=query.get("view") == "revenue")
     if mode == "A" and profile.get("capital_performance") and recorded:
         kamino = kamino_return(root, profile, history, recorded)
         if kamino:
             sections += collapsed("kamino", "Validator return with Kamino", kamino)
+    if found:
+        sections += bond_list(found)
+    if not needed and not recurring:
+        sections += recurring_html
     body += '<div class="ledger-sections">' + sections + '</div>'
+    if not needed and recurring:
+        body += recurring_html
     # An open form asks before a link on the page discards what was typed. A month can arrive in place, so the
     # guard is always here, and ahead of the swap script so it is asked first.
     body += MONTH_PICKER_SCRIPT + PAGE_SWAP_SCRIPT
