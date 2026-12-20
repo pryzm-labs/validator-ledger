@@ -444,6 +444,17 @@ def capture_stake_pools(root, profile, history, epochs, progress):
     return " ".join(notes)
 
 
+def capture_phase_bonds(root, profile, history, progress):
+    """Phase bonds backing the validator's identities. Only a failed read adds a note. A public example has none."""
+    from . import practical_phase_bonds as phase_bonds
+    if profile.get("public_example"):
+        return ""
+    progress("Checking for Phase bonds")
+    result = phase_bonds.capture_bonds(root, profile, history)
+    problem = result.get("problem")
+    return ("Phase bond not checked." + (f" {problem}." if problem else "")) if result["unchecked"] else ""
+
+
 def capture_personal_sources(root, profile, history, progress, *, reingest):
     """Archive supported sources when a reporting period is fetched."""
     from .practical_jobs import capture_delegation
@@ -466,6 +477,7 @@ def capture_personal_sources(root, profile, history, progress, *, reingest):
         notes.append(capture_wallet_sources(root, vote, registry, progress, refresh=False, pool_since=pool_since))
     notes.append(capture_kamino_history(root, profile, positions(root, vote), progress, refresh=reingest))
     notes.append(capture_stake_pools(root, profile, history, [e["epoch"] for e in completed], progress))
+    notes.append(capture_phase_bonds(root, profile, history, progress))
     return " ".join(filter(None, notes))
 
 

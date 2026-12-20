@@ -161,8 +161,7 @@ def test_one_page_lists_every_month_with_its_status_and_result(tmp_path):
         assert page.count('<tr id="month-') == 3 and '"p-month"' not in page
         assert cells(page, "2025-02")[:3] == ["February 2025", "Missing not started", "—"]
         assert 'href="/monthly?month=2025-02#month-2025-02"' in page
-        for title in ("Expense breakdown", "Earned revenue"):
-            assert "<summary>" + title in page
+        assert "<summary>Expense breakdown" in page and "<h2>Earned revenue · SOL</h2>" in page
         web.post("/monthly?month=2025-02", "p-month", dict(mainnet_usd="1000", testnet_usd="200", rpc_software_usd="0",
                  other_usd="50", management_estimate_pct="20", workload_basis="weekly", weekly_hours="10"))
         page = web.get("/monthly").decode()
@@ -199,8 +198,8 @@ def test_old_addresses_show_the_page(tmp_path):
     with local_server(tmp_path / "home") as web:
         build(web, tmp_path / "ledger")
         results = web.get("/monthly?view=results").decode()
-        assert results.count('<tr id="month-') == 3 and '<details id="earned-revenue">' in results
-        assert '<details id="earned-revenue" open>' in web.get("/monthly?view=revenue").decode()
+        assert results.count('<tr id="month-') == 3 and '<section class="panel" id="earned-revenue">' in results
+        assert '<section class="panel" id="earned-revenue">' in web.get("/monthly?view=revenue").decode()
         assert '"p-month"' not in web.get("/monthly?copy=previous").decode()
         assert 'href="/monthly?month=2025-02#month-2025-02"' in web.get("/overview").decode()
 
@@ -555,3 +554,108 @@ def test_every_monthly_ledger_heading_is_written_out(tmp_path):
     headings = re.findall(r'<th scope="col">([^<]*)</th>', page)
     assert "Hourly rate · USD" in headings
     assert not [h for h in headings if h.endswith((" usd", " sol"))], headings
+
+
+FEBRUARY = dict(mainnet_usd="1000", testnet_usd="200", rpc_software_usd="0", other_usd="50",
+                management_estimate_pct="20", workload_basis="weekly", weekly_hours="10")
+
+
+def test_a_deposit_saved_through_the_month_form_lowers_operating_pnl(tmp_path):
+    with local_server(tmp_path / "home") as web:
+        build(web, tmp_path / "ledger")
+        opened = web.get("/monthly?month=2025-02").decode()
+        assert 'name="deposits_usd"' in opened and opened.count("Refundable deposits") == 1
+        assert "(USD) (USD)" not in opened and "Refundable deposits (USD)" not in opened
+        hint = "Money put up as a deposit or bond. Enter money returned with a minus sign."
+        assert opened.count(hint) == 1
+        # The hint sits right after the deposit input, before the next field, and the input points to it.
+        block = opened[opened.index('name="deposits_usd"'):]
+        assert block.index(hint) < block.index("<label>")
+        assert 'aria-describedby="deposit-hint"' in opened and 'id="deposit-hint"' in opened
+        start = opened.index('name="other_usd"', opened.index('"p-month"'))
+        assert start < opened.index('name="deposits_usd"') < opened.index('name="management_usd"', start)
+        web.post("/monthly?month=2025-02", "p-month", FEBRUARY)
+        before = cells(web.get("/monthly").decode(), "2025-02")
+        web.post("/monthly?month=2025-02", "p-month", dict(FEBRUARY, deposits_usd="2500"))
+        page = web.get("/monthly").decode()
+        after = cells(page, "2025-02")
+    # Expenses 3,250 become 5,750 and operating PnL 5,750 becomes 3,250.
+    assert (before[4], before[5]) == ("3,250.00", "+5,750.00")
+    assert (after[4], after[5]) == ("5,750.00", "+3,250.00")
+    assert "<th scope=\"col\">Refundable deposits</th>" in page and "Refundable: money put up or returned" in page
+    assert "2,500.00" in page
+
+
+def test_the_breakdown_has_no_deposit_column_when_none_were_entered(tmp_path):
+    with local_server(tmp_path / "home") as web:
+        build(web, tmp_path / "ledger")
+        web.post("/monthly?month=2025-02", "p-month", FEBRUARY)
+        page = web.get("/monthly").decode()
+        web.post("/monthly?month=2025-02", "p-month", dict(FEBRUARY, deposits_usd="0"))
+        zero = web.get("/monthly").decode()
+        recurring = web.get("/monthly?edit=recurring").decode()
+    assert "Refundable deposits" not in page
+    assert '<th scope="col">Refundable deposits</th>' not in zero
+    assert "deposits_usd" not in recurring and "Refundable deposits" not in recurring
+
+
+def test_the_monthly_and_annual_downloads_list_deposits(tmp_path):
+    with local_server(tmp_path / "home") as web:
+        build(web, tmp_path / "ledger")
+        web.post("/monthly?month=2025-02", "p-month", dict(FEBRUARY, deposits_usd="-2500"))
+        header = web.get("/download?kind=monthly").decode().splitlines()[0].split(",")
+        annual_header = web.get("/download?kind=annual").decode().splitlines()[0].split(",")
+        monthly, annual = by_month(web), by_month(web, "annual")
+    assert header[header.index("other_usd") + 1] == "deposits_usd"
+    assert annual_header[annual_header.index("other_usd") + 1] == "deposits_usd"
+    assert Decimal(monthly["2025-02"]["deposits_usd"]) == -2500
+    assert Decimal(monthly["2025-03"]["deposits_usd"]) == 0
+    # The year carries what its months carry; one blank-month deposit of 0 does not hide the entered one.
+    assert Decimal(annual["2025"]["deposits_usd"]) == -2500
+
+
+def section_starts(page, *anchors):
+    return [page.index(f'id="{anchor}"') for anchor in anchors]
+
+
+def test_the_ledger_puts_results_first_and_inputs_after(tmp_path):
+    with local_server(tmp_path / "home") as web:
+        build(web, tmp_path / "ledger")
+        fresh = web.get("/monthly").decode()
+        for month in MONTHS:
+            web.post(f"/monthly?month={month}", "p-month", dict(mainnet_usd="10"))
+        entered = web.get("/monthly").decode()
+        web.post("/monthly", "p-recurring", dict(mainnet_usd="100"))
+        recurring = web.get("/monthly").decode()
+        editing = web.get("/monthly?edit=recurring").decode()
+    # Nothing entered yet: the recurring form is what the months need, so it stays above them, open.
+    months, = section_starts(fresh, "months")
+    assert '<section class="panel" id="recurring">' in fresh and fresh.index('id="recurring"') < months
+    # Every month has its own entry and nothing recurring is set: the form folds away after the results.
+    order = section_starts(entered, "months", "earned-revenue", "expenses", "labor-scenarios", "recurring")
+    assert order == sorted(order)
+    assert re.search(r'<details[^>]* id="recurring"(?! open)', entered) and "Save recurring values" in entered
+    assert '<section class="panel" id="earned-revenue">' in entered   # shown, not folded
+    # Once set, the summary sits after the results too.
+    order = section_starts(recurring, "months", "earned-revenue", "labor-scenarios", "recurring")
+    assert order == sorted(order) and '<section class="panel" id="recurring">' in recurring
+    # Editing keeps it in place: the form opens where the summary was.
+    assert editing.index('id="labor-scenarios"') < editing.index('id="recurring"') and "Save recurring values" in editing
+
+
+def test_earned_revenue_shows_sol_by_source_with_a_period_total(tmp_path):
+    with local_server(tmp_path / "home") as web:
+        build(web, tmp_path / "ledger")
+        page = web.get("/monthly").decode()
+    start = page.index('id="earned-revenue"')
+    section = page[start:page.index("</section>", start)]
+    assert "<h2>Earned revenue · SOL</h2>" in section
+    heads = [re.sub(r"<[^>]+>", "", h) for h in re.findall(r'<th scope="col">(.*?)</th>', section)]
+    assert heads == ["Month", "Inflation", "MEV", "Leader", "Gross", "Vote fees", "Admission tickets", "Net", "Net USD"]
+    rows = {re.sub(r"<[^>]+>", "", m): [re.sub(r"<[^>]+>", "", c).strip() for c in re.findall(r"<td>(.*?)</td>", r)]
+            for m, r in re.findall(r'<tr[^>]*><th scope="row">(.*?)</th>(.*?)</tr>', section, re.S)}
+    assert list(rows) == ["February 2025", "March 2025", "April 2025", "Period"]
+    # The period's net is the months' nets added up, column by column.
+    for column in (0, 6, 7):
+        months = sum(Decimal(rows[name][column].replace(",", "")) for name in list(rows)[:-1])
+        assert Decimal(rows["Period"][column].replace(",", "")) == months

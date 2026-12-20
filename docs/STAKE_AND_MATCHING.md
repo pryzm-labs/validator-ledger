@@ -58,6 +58,10 @@ A Marinade bond is SOL you lock with Marinade as a guarantee. It is staked to yo
 - **After the list has been read.** A saved auction that doesn't list your validator, or lists no bond, means no bond in that epoch. An epoch with no published auction is missing history, and an auction that couldn't be read is a failed fetch. Either one leaves the bond unknown and the month partial. If every saved auction in the period shows no bond, epochs without an auction count as no bond too, so an operator without a bond never gets partial months.
 - **Switches and records.** The bond is direct stake: it drops out when direct stake is not selected. A saved record on **By epoch** wins over Marinade's figure.
 
+### Phase bond
+
+A Phase bond's SOL is staked through jphaseLST with another validator. It is not stake on your validator, and it is not removed in the results without your stake. It is handled as a refundable deposit in your costs. See [Accounting methodology](ACCOUNTING_METHODOLOGY.md#refundable-deposits).
+
 ### Validator LST
 
 A validator LST is the token of a stake pool that stakes only with your validator. Tokens in your registered wallets count as your stake.
@@ -193,7 +197,7 @@ Leveraged staking positions on Kamino are tracked on **Your stake → Kamino**, 
 - **Discovery** finds Multiply positions for your registered wallets. **Include & load history** includes a position at a 100% share for the dates you owned the wallet. Advanced settings can limit the share by date or add a position that was not found.
 - **Monthly profit and loss** is the change in Kamino's cumulative figure between UTC month ends. Each boundary uses the last observation within one day before it. A transaction exactly at midnight belongs to the new month. A missing mark leaves the month open; you can enter a supported amount for the interval instead.
 - **Pricing.** Kamino values staking tokens at market price or at their staking rate. Your choice applies to every position.
-- **Capital analysis** is optional. It shows validator results in SOL, converting costs and operator time at the month-end SOL/USD price, and adds your allocated Kamino result once. A "without capital" comparison removes your stake's estimated earnings and adds back any costs you record as ones that would stop.
+- **Capital analysis** is optional. It shows validator results in SOL, converting costs and operator time at the month-end SOL/USD price, and adds your allocated Kamino result once. A deposit taken from a confirmed Phase bond counts the bond's own SOL instead, so a bond refunded at another price costs only its fees; a deposit you type converts at the month-end price like other costs. A "without capital" comparison removes your stake's estimated earnings and adds back any costs you record as ones that would stop.
 
 ## Limits
 

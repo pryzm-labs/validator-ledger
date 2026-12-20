@@ -16,7 +16,7 @@ MODES = {"A": "All revenue", "B": "Exclude your direct stake",
 DEPENDENT = ("inflation", "jito", "leader")
 NATIVE = ("inflation", "jito", "leader", "subsidy", "shared", "vote_cost", "vat", "claim_cost",
           "gross", "network_cost", "net")
-MONEY = ("gross_usd", "network_cost_usd", "net_usd", "available_net_usd", *finance.EXPENSE_FIELDS,
+MONEY = ("gross_usd", "network_cost_usd", "net_usd", "available_net_usd", *finance.EXPENSE_FIELDS, finance.DEPOSIT_FIELD,
          "management_cost_usd", "known_expenses_usd", "operating_surplus_usd",
          "labor_value_usd", "economic_profit_usd", "actual_expenses_usd", "operating_subtotal_usd")
 
@@ -217,6 +217,19 @@ def _missing_stake_sources(attribution, epochs, *, covered_only=False, mode="E")
     return list(missing)
 
 
+def _bond_usd(root, profile):
+    """Confirmed Phase bonds' USD per month, valued at the saved hourly SOL/USD closes, and a warning or None."""
+    from .practical_market_prices import snapshot
+    from .practical_phase_bonds import DamagedSave, bond_usd_by_month, bonds, saved
+    try:
+        if not saved(root, profile["vote"]) or all(b["status"] != "confirmed" for b in bonds(root, profile["vote"])):
+            return {}, None   # nothing to count: no folder made and no prices read
+        market = None if profile.get("public_example") else snapshot(root, profile["start_month"], profile["end_month"])
+        return bond_usd_by_month(root, profile, (market or {}).get("hourly", {})), None
+    except DamagedSave as exc:   # named on every month; no bond figure counts
+        return {}, f"{exc}, so Phase bonds aren’t counted."
+
+
 def statement(root, profile, history, mode="A", attribution=None, *, covered_only=None):
     if mode not in MODES:
         raise ValueError("Unknown statement view")
@@ -225,6 +238,7 @@ def statement(root, profile, history, mode="A", attribution=None, *, covered_onl
     offsets = {} if mode == "A" else reductions(history, attribution, mode, covered_only=covered_only)
     inputs = finance.read_months(root)
     recurring = finance.read_recurring(root)
+    bond_usd, bond_warning = _bond_usd(root, profile)
     rows = []
     for period in history["months"]:
         month = period["month"]
@@ -236,7 +250,7 @@ def statement(root, profile, history, mode="A", attribution=None, *, covered_onl
         gaps = [gap_text(item) for item in period.get("missing", [])]
         if not period.get("complete_calendar"):
             gaps.append("Incomplete calendar coverage")
-        warnings = list(period.get("warnings", []))
+        warnings = list(period.get("warnings", [])) + ([bond_warning] if bond_warning else [])
         base_gross = row["gross_usd"]
         if mode != "A":
             changes = offsets.get(month, [])
@@ -280,7 +294,9 @@ def statement(root, profile, history, mode="A", attribution=None, *, covered_onl
         own = inputs.get(month, finance.default_month(month))
         # A month without its own entry follows the recurring values; the labels say which inputs did.
         manual, used = finance.effective_month(own, recurring)
-        cost = finance.calculate_month(manual, row["net_usd"], gross_usd=base_gross)
+        cost = finance.calculate_month(manual, row["net_usd"], gross_usd=base_gross, bond_usd=bond_usd.get(month, finance.ZERO))
+        if month in bond_usd and cost["deposit_source"] != "entered":
+            cost["deposit_source"] = "bond"   # a bond month that nets to 0, or whose value is unknown, still names it
         row.update(cost)
         row.update({k: decimal_or_none(manual.get(k)) for k in finance.EXPENSE_FIELDS})
         # The invoice column holds only an invoice entered for this month.

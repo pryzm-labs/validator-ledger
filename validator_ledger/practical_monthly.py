@@ -7,7 +7,8 @@ from .allocation import months
 from .dashboard_html import (button, grid, MONTH_PICKER_SCRIPT, PAGE_SWAP_SCRIPT, esc, form, submit_for, input_field as field, page_destination, scroll_table, status_label,
                              select_field as select, table_note)
 from .dashboard_profile import InputError
-from .practical_dashboard import (EXPENSE_LABELS, fmt, heading, management_cell, view_line,
+from .practical_bond_pages import bond_area, bond_list, bond_state, month_notes, still_held, touched
+from .practical_dashboard import (MISSING_LABELS, invoices_missing, fmt, heading, management_cell, view_line,
                                   month_label, monthly_url, net_cell, panel, pnl_amount, result_cells, summary_table, table)
 
 # Every form lists costs in this order: the four infrastructure costs, then management.
@@ -16,6 +17,8 @@ COST_ORDER = (*INFRASTRUCTURE, "management_usd")
 COST_LABELS = dict(zip(COST_ORDER, ("Mainnet", "Testnet", "RPC and software", "Other expenses", "Management invoice")))
 MONEY = {"annual_salary_usd", "hourly_usd", "day_rate_usd"}
 INCOMPLETE = '<span class="muted">Incomplete</span>'
+BOND_NOTE = "Phase bond, posted on chain"
+UNCONFIRMED_NOTE = "Phase bond found, not confirmed"
 
 
 def alert(message):
@@ -134,8 +137,17 @@ def recurring_form(values, *, editing, fill="", error=""):
     return intro + form("p-recurring", body, refill_values=False, swap=SAVE_SWAP)
 
 
-def recurring_panel(root, rows, query, recurring, *, entered=None, error=""):
-    """Recurring costs and time: a summary once set, the form while unset or being edited."""
+def recurring_needed(rows, query, recurring, error=""):
+    """Whether the recurring form belongs above the months: unset while a month has nothing entered. Editing keeps
+    it where it was, so the page does not jump; a refused save shows above the months."""
+    if error:
+        return True
+    return not recurring and (not rows or any(month_status(row)[0] == "Not started" for row in rows))
+
+
+def recurring_panel(root, rows, query, recurring, *, entered=None, error="", folded=False):
+    """Recurring costs and time: a summary once set, the form while unset or being edited. Folded when no month
+    uses it: every month has its own entry and nothing recurring is set."""
     blank = {key: finance.DEFAULTS.get(key, "") for key in finance.RECURRING_FIELDS}
     editing = query.get("edit") == "recurring"
     if recurring and not editing:
@@ -156,12 +168,14 @@ def recurring_panel(root, rows, query, recurring, *, entered=None, error=""):
         values.update(again)
         body = recurring_form(values, editing=bool(recurring), fill="" if recurring else fill_source(inputs),
                               error=error if again else "")
+    if folded:
+        return f'<details id="recurring"><summary>Recurring costs and time · not set</summary>{body}</details>'
     return f'<section class="panel" id="recurring"><h2>Recurring costs and time</h2>{body}</section>'
 
 
 def missing_inputs(row):
     """The costs and time the operator has still to enter for a month."""
-    items = [EXPENSE_LABELS[key] for key in row["missing_expenses"]]
+    items = [MISSING_LABELS[key] for key in row["missing_expenses"]]
     if row["labor_value_usd"] is None:
         items.append("Operator time")
     return items
@@ -208,14 +222,16 @@ def source_cell(row):
     return esc(text)
 
 
-def expenses_cell(row):
+def expenses_cell(row, unconfirmed=False):
     missing = row["missing_expenses"]
-    if len(missing) == len(EXPENSE_LABELS):
-        return fmt(None, "known_expenses_usd")
+    # A month with its own deposit keeps it whatever the bond, so the bond can't change it.
+    found = table_note(UNCONFIRMED_NOTE) if unconfirmed and row.get("deposit_source") != "entered" else ""
+    if invoices_missing(row):
+        return fmt(None, "known_expenses_usd") + found
     cell = fmt(row["known_expenses_usd"], "known_expenses_usd")
     if missing:
-        cell += table_note("Known costs only. Missing " + ", ".join(EXPENSE_LABELS[key] for key in missing))
-    return cell
+        cell += table_note("Known costs only. Missing " + ", ".join(MISSING_LABELS[key] for key in missing))
+    return cell + found
 
 
 # Opening a month also refreshes the view switch, which remembers the open month. It is the same height either way.
@@ -224,7 +240,7 @@ MONTH_SWAP = "#months,#monthly-options"
 SAVE_SWAP = ".page"
 
 
-def months_table(rows, recorded, *, open_month="", editor="", pending=(), in_period=None):
+def months_table(rows, recorded, *, open_month="", editor="", pending=(), in_period=None, unconfirmed=()):
     estimated = rows is not recorded
     if in_period is not None:
         # During a fetch the saved statement can still hold months the new period dropped.
@@ -247,7 +263,7 @@ def months_table(rows, recorded, *, open_month="", editor="", pending=(), in_per
             values = [status_cell(row), source_cell(row)]
             if estimated:
                 values.append(fmt(original[month]["net_usd"], "net_usd"))
-            values += [net_cell(row), expenses_cell(row), operating, fmt(row["labor_value_usd"], "labor_value_usd"),
+            values += [net_cell(row), expenses_cell(row, month in unconfirmed), operating, fmt(row["labor_value_usd"], "labor_value_usd"),
                        economic]
             cells = ''.join(f'<td>{cell}</td>' for cell in values)
         body += f'<tr id="month-{esc(month)}"{current}><th scope="row">{name}</th>' + cells + '</tr>'
@@ -274,7 +290,27 @@ def months_table(rows, recorded, *, open_month="", editor="", pending=(), in_per
             + scroll_table(f'<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>', heads, "Months") + '</div>')
 
 
-def month_form(month, entry, *, recurring=None, entered=None, error=""):
+def deposit_field(entry, bond=""):
+    """The refundable deposit input with its hint kept beside it, for screen readers too. A blank field shows the bond figure."""
+    hint = "deposit-hint"
+    bond = f" {esc(bond)}" if bond and not entry[finance.DEPOSIT_FIELD] else ""
+    return ('<div class="field-with-hint">'
+            + field("Refundable deposits", finance.DEPOSIT_FIELD, entry[finance.DEPOSIT_FIELD], "decimal", unit="USD",
+                    described_by=hint)
+            + f'<p class="hint" id="{hint}">Money put up as a deposit or bond. Enter money returned with a minus sign.'
+            + bond + '</p></div>')
+
+
+def bond_hint(row):
+    """What a blank Refundable deposits field uses in this month, when that is a confirmed Phase bond."""
+    if not row or row["deposit_source"] == "entered":
+        return ""
+    if row["deposits_usd"] is None:
+        return "Blank uses the Phase bond, whose value is unknown."
+    return f"Blank uses the Phase bond: {row['deposits_usd']:,.2f}" if row["deposit_source"] == "bond" else ""
+
+
+def month_form(month, entry, *, recurring=None, entered=None, error="", bond=""):
     """The editor for one month: its costs, operator time and optional reporting work, then a currency conversion."""
     recurring = recurring or {}
     stored_time = finance.own_time(entry)
@@ -313,6 +349,7 @@ def month_form(month, entry, *, recurring=None, entered=None, error=""):
             f'<h3>Costs this month (USD)</h3><p class="hint">{hint}</p>'
             '<div class="field-grid expense-inputs">'
             + ''.join(field(COST_LABELS[key], key, entry[key], "decimal", placeholder=hints.get(key, ""), unit="USD")
+                      + (deposit_field(entry, bond) if key == "other_usd" else "")
                       for key in COST_ORDER)
             + '</div><details class="input-disclosure"><summary>Management fee estimate and invoice notes</summary>'
             + grid(field(heading("management_estimate_pct"), "management_estimate_pct", entry["management_estimate_pct"],
@@ -362,22 +399,66 @@ def workload_sections(recorded):
                      '<p class="hint">' + BREAK_EVEN_HINT + '</p>' + hours)
 
 
-def expense_breakdown(rows):
+def expense_breakdown(rows, *, unconfirmed=(), held="", notes=None):
+    """Costs by month. unconfirmed: months a found bond would change; held: the last month, when a bond is still held;
+    notes: more bond notes by month."""
+    notes = notes or {}
     heads = ["Month", "Mainnet", "Testnet", "Management fee used", "RPC and software", "Other expenses", "Known expenses",
              "Operator time value"]
+    # An unknown bond figure shows as missing, and a found bond shows where it would go.
+    deposits = any(r.get(finance.DEPOSIT_FIELD) or r.get("deposit_source") == "bond"
+                   or (finance.DEPOSIT_FIELD in r and r[finance.DEPOSIT_FIELD] is None) or r["month"] in unconfirmed
+                   or r["month"] in notes for r in rows)
+    if deposits:
+        heads.insert(6, "Refundable deposits")
     def cell(row, key, label):
         # An amount taken from the recurring values says so.
         return fmt(row[key], key) + (table_note("Recurring") if label in row["recurring_inputs"] else "")
 
-    return table(heads, (
-        [esc(r["month"]), cell(r, "mainnet_usd", "Mainnet"), cell(r, "testnet_usd", "Testnet"), management_cell(r),
-         cell(r, "rpc_software_usd", "RPC and software"), cell(r, "other_usd", "Other expenses"),
-         fmt(r["known_expenses_usd"], "known_expenses_usd"), cell(r, "labor_value_usd", "Operator time")] for r in rows))
+    def deposit_cell(row):
+        amount, source = row.get(finance.DEPOSIT_FIELD), row.get("deposit_source")
+        if source == "entered":
+            note = "Refundable: money put up or returned" if amount else ""
+        # A blank field never makes a deposit unknown, so an unknown figure can only come from a confirmed bond.
+        elif source == "bond" or amount is None or row["month"] == held:
+            note = BOND_NOTE + (" · still held" if row["month"] == held else "")
+        else:
+            note = UNCONFIRMED_NOTE if row["month"] in unconfirmed else ""
+        note = "\n".join(filter(None, (note, *notes.get(row["month"], ()))))
+        return fmt(amount, finance.DEPOSIT_FIELD) + (table_note(note) if note else "")
+
+    def line(r):
+        values = [esc(r["month"]), cell(r, "mainnet_usd", "Mainnet"), cell(r, "testnet_usd", "Testnet"), management_cell(r),
+                  cell(r, "rpc_software_usd", "RPC and software"), cell(r, "other_usd", "Other expenses"),
+                  fmt(r["known_expenses_usd"], "known_expenses_usd"), cell(r, "labor_value_usd", "Operator time")]
+        if deposits:
+            values.insert(6, deposit_cell(r))
+        return values
+
+    return table(heads, (line(r) for r in rows))
+
+
+REVENUE_COLUMNS = (("inflation", "Inflation"), ("jito", "MEV"), ("leader", "Leader"), ("gross", "Gross"),
+                   ("vote_cost", "Vote fees"), ("vat", "Admission tickets"), ("net", "Net"), ("net_usd", "Net USD"))
 
 
 def earned_revenue(recorded):
-    return summary_table(recorded, ("month", "inflation", "jito", "leader", "gross", "vote_cost", "vat", "net", "net_usd",
-                                    "available_net_usd"))
+    """What the validator earned each month in SOL, by source, with the net in USD and a period total."""
+    if not recorded:
+        return '<p class="hint">No months in the reporting period.</p>'
+    heads = ["Month", *(label for _, label in REVENUE_COLUMNS)]
+    body = ''.join(f'<tr><th scope="row">{esc(month_label(row["month"]))}</th>'
+                   + ''.join(f'<td>{fmt(row.get(key), key)}</td>' for key, _ in REVENUE_COLUMNS) + '</tr>'
+                   for row in recorded)
+    # A period total needs every month; one unknown month leaves it incomplete.
+    totals = [model.complete_sum(row.get(key) for row in recorded) for key, _ in REVENUE_COLUMNS]
+    body += ('<tr class="period-total"><th scope="row">Period</th>'
+             + ''.join(f'<td>{INCOMPLETE if total is None else fmt(total, key)}</td>'
+                       for total, (key, _) in zip(totals, REVENUE_COLUMNS)) + '</tr>')
+    head = ''.join(f'<th scope="col">{esc(name)}</th>' for name in heads)
+    return ('<div class="period-table revenue-table">'
+            + scroll_table(f'<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>', heads, "Earned revenue")
+            + '</div>')
 
 
 def kamino_return(root, profile, history, recorded):
@@ -399,25 +480,44 @@ def page(root, profile, query, rows, recorded, history, *, mode, view_note, ente
     editor = ""
     if month:
         entry = finance.read_months(root).get(month, finance.default_month(month))
-        editor = month_form(month, entry, recurring=recurring, entered=entered, error=error)
+        bond = bond_hint(next((row for row in recorded if row["month"] == month), None))
+        editor = month_form(month, entry, recurring=recurring, entered=entered, error=error, bond=bond)
+    state = bond_state(root, profile)
+    found = state["found"]
+    waiting = [bond for bond in found if bond["status"] == "unconfirmed"]
+    unconfirmed = set().union(*(touched(bond, available) for bond in waiting))
+    held = profile["end_month"] if any(bond["status"] == "confirmed" and still_held(bond, profile["end_month"])
+                                       for bond in found) else ""
     body = '<div id="monthly-options">' + view_line(mode, unavailable=unavailable) + view_note + '</div>'
     saved = query.get("saved", "")
     if saved in available:
         body += f'<p class="toast" role="status">{esc(month_label(saved))} saved.</p>'
     # The same whether or not a month is open, so nothing above the Months table moves when one opens or closes.
-    recurring_html = recurring_panel(root, rows, query, recurring, entered=entered, error=error)
-    body += recurring_html
+    needed = recurring_needed(rows, query, recurring, error)
+    recurring_html = recurring_panel(root, rows, query, recurring, entered=entered, error=error,
+                                     folded=not needed and not recurring)
+    if needed:
+        body += recurring_html
     covered = {row["month"] for row in rows}
+    body += bond_area(state, available)
     body += panel("Months", months_table(rows, recorded, open_month=month, editor=editor, in_period=available,
-                                         pending=[name for name in available if name not in covered]), anchor="months")
-    sections = collapsed("expenses", "Expense breakdown · USD", expense_breakdown(rows))
+                                         pending=[name for name in available if name not in covered],
+                                         unconfirmed=unconfirmed), anchor="months")
+    body += panel("Earned revenue · SOL", earned_revenue(recorded), anchor="earned-revenue")
+    sections = collapsed("expenses", "Expense breakdown · USD", expense_breakdown(rows, unconfirmed=unconfirmed, held=held,
+                                                                              notes=month_notes(found, available)))
     sections += workload_sections(recorded)
-    sections += collapsed("earned-revenue", "Earned revenue", earned_revenue(recorded), opened=query.get("view") == "revenue")
     if mode == "A" and profile.get("capital_performance") and recorded:
         kamino = kamino_return(root, profile, history, recorded)
         if kamino:
             sections += collapsed("kamino", "Validator return with Kamino", kamino)
+    if found:
+        sections += bond_list(found)
+    if not needed and not recurring:
+        sections += recurring_html
     body += '<div class="ledger-sections">' + sections + '</div>'
+    if not needed and recurring:
+        body += recurring_html
     # An open form asks before a link on the page discards what was typed. A month can arrive in place, so the
     # guard is always here, and ahead of the swap script so it is asked first.
     body += MONTH_PICKER_SCRIPT + PAGE_SWAP_SCRIPT

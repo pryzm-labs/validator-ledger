@@ -52,7 +52,9 @@
 !/validator_ledger/network_costs.py
 !/validator_ledger/onchain.py
 !/validator_ledger/page-swap.js
+!/validator_ledger/phase_bonds.py
 !/validator_ledger/practical_actions.py
+!/validator_ledger/practical_bond_pages.py
 !/validator_ledger/practical_capital.py
 !/validator_ledger/practical_capital_dashboard.py
 !/validator_ledger/practical_dashboard.py
@@ -72,6 +74,7 @@
 !/validator_ledger/practical_multi_stake.py
 !/validator_ledger/practical_native_stake.py
 !/validator_ledger/practical_overview.py
+!/validator_ledger/practical_phase_bonds.py
 !/validator_ledger/practical_pool_sources.py
 !/validator_ledger/practical_position_pnl.py
 !/validator_ledger/practical_provider_forms.py
@@ -122,6 +125,7 @@
 !/tests/test_multi_stake.py
 !/tests/test_overview.py
 !/tests/test_page_swap.py
+!/tests/test_phase_bonds.py
 !/tests/test_pilot_control.py
 !/tests/test_pool_sources.py
 !/tests/test_position_pnl.py

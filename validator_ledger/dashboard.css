@@ -170,6 +170,7 @@ p:last-child { margin-bottom: 0 }
 .notice,.report-note { background: var(--warn-bg); padding: 11px 15px; border: 1px solid var(--warn-border);
   border-radius: var(--radius); margin: 12px 0 17px; color: var(--warn-text); font-size: var(--size-2) }
 .notice a,.report-note a { color: var(--warn-text) }
+.bond-notice p { margin: 0 0 8px }
 details { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); padding: 10px 14px; margin: 10px 0 }
 summary { cursor: pointer; color: var(--text); font-weight: 600; font-size: var(--size-2) }
 /* Folding sections share the rail's chevron instead of the browser's triangle. */
@@ -306,9 +307,10 @@ td a { overflow-wrap: break-word }
 .months-table tr.is-open > * { background: var(--surface-sunk) }
 /* Amounts line up on the right so signs and decimals align; words stay on the left. */
 .months-table :is(thead th, tbody td):nth-child(n+4),
+.revenue-table :is(thead th, tbody td):not(:first-child),
 .profit-table :is(thead th, tbody td):not(:first-child),
 #calendar-years :is(thead th, tbody td):nth-child(n+4) { text-align: end }
-.months-table tr.period-total > * { border-top: 2px solid var(--border-strong); font-weight: 600 }
+.months-table tr.period-total > *, .revenue-table tr.period-total > * { border-top: 2px solid var(--border-strong); font-weight: 600 }
 .months-table .month-editor > td { padding: 0; text-align: start; white-space: normal; background: var(--surface);
   border-bottom: 2px solid var(--border-strong) }
 .months-table .table-scroll { container-type: inline-size }
@@ -319,6 +321,8 @@ td a { overflow-wrap: break-word }
 .ledger-sections > details { margin: .6rem 0 }
 .ledger-sections > details > summary { font-weight: 600 }
 .expense-inputs { grid-template-columns: repeat(auto-fit,minmax(min(150px,100%),1fr)); align-items: end }
+.expense-inputs > .field-with-hint { align-self: start }
+.field-with-hint .hint { margin: 4px 0 0 }
 .cell-note { display: block; color: var(--text-muted); font-size: var(--size-1); line-height: 1.4 }
 .table-info:not([hidden]) { display: inline-flex; align-items: center; justify-content: center;
   min-width: 24px; min-height: 24px; margin: 0 0 0 .25em; padding: 0; border: 0;

@@ -15,6 +15,7 @@ It can also estimate what the validator would have earned without your own stake
 - **Earnings per epoch:** inflation commission, MEV commission and block fees, cross-checked between sources. Conflicting reports are kept, not silently merged.
 - **Network costs:** vote transaction fees and validator admission tickets, counted in the period they serve.
 - **Your costs:** infrastructure, RPC and software, other costs and the management fee, entered once as recurring values and adjusted per month where needed.
+- **Refundable deposits:** money put up and returned, such as a Phase bond found on chain, which you confirm as yours and which counts in costs.
 - **Your time:** optional working hours and an hourly rate, shown separately as economic profit.
 - **USD values:** historical SOL prices, with gaps shown as gaps rather than as zero.
 - **Your stake:** your own wallets, stake directed through pools, your Marinade bond, single-validator liquid staking tokens, SFDP and Marinade matching, and Kamino positions, each shown with its sources and limits.
@@ -89,7 +90,7 @@ If a key is removed or broken while the dashboard is running, every fetch is ref
    - `0` confirms there was no expense;
    - a management invoice replaces the recurring fee.
 
-   Each month shows whether it is complete, and what is missing if it isn't.
+   Each month shows whether it is complete, and what is missing if it isn't. The page leads with the results: the **Months** table, then **Earned revenue** in SOL by source. The expense breakdown, break-even workload and Phase bonds fold away below. Recurring costs sit above the months while a month still has nothing entered, and at the end of the page once every month is covered.
 3. **Your stake.** Register your public wallets and their ownership dates under **Wallets**, and add any liquid staking token whose pool stakes only with your validator. **Summary** shows what your stake accounts for over the period, **By epoch** shows the detail behind each estimate, and **Kamino** covers lending positions. To see Overview and Monthly ledger results without your stake and matching, tick the setting under **Scenarios**.
 4. **Overview.** **Needs attention** lists what is still missing, with a link to where you fix it. The period cards and the monthly chart show net revenue, operating surplus and profit after your time.
 5. **Reports & evidence.** Download monthly and annual CSV files, a printable statement and the evidence behind them. **Source comparisons** shows where sources agree and differ. **Market prices** shows price coverage.

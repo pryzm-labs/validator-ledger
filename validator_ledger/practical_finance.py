@@ -15,6 +15,8 @@ from .valuation import positive
 
 BENCHMARKS = {"conservative": Decimal(100000), "central": Decimal(150000), "upper": Decimal(200000)}
 EXPENSE_FIELDS = ("mainnet_usd", "testnet_usd", "management_usd", "rpc_software_usd", "other_usd")
+# Money put up (positive) or returned (negative). It is a month's own entry only, never a recurring value.
+DEPOSIT_FIELD = "deposits_usd"
 FIELD_LABELS = {
     "month": "Calendar month",
     "mainnet_usd": "Mainnet infrastructure (USD)",
@@ -22,6 +24,7 @@ FIELD_LABELS = {
     "management_usd": "Actual third-party management invoice (USD)",
     "rpc_software_usd": "RPC and software (USD)",
     "other_usd": "Other operating expenses (USD)",
+    DEPOSIT_FIELD: "Refundable deposits (USD)",
     "management_estimate_pct": "Fallback management fee (% of gross protocol earnings)",
     "notes": "Expense notes",
     "evidence": "Local invoice references",
@@ -61,7 +64,8 @@ RECURRING_LABOR = ("workload_basis", "weekly_hours", "monthly_hours", "compensat
                    "hourly_usd", "day_rate_usd", "hours_per_day", "full_time_hours_week", "weeks_per_year", "annual_hours")
 RECURRING_FIELDS = (*EXPENSE_FIELDS, "management_estimate_pct", *RECURRING_LABOR)
 INPUT_LABELS = dict(mainnet_usd="Mainnet", testnet_usd="Testnet", management="Management fee",
-                    rpc_software_usd="RPC and software", other_usd="Other expenses", operator_time="Operator time")
+                    rpc_software_usd="RPC and software", other_usd="Other expenses", operator_time="Operator time",
+                    **{DEPOSIT_FIELD: "Refundable deposits"})
 FX_COLUMN = "conversion_receipts"
 FX_DIRECTORY = "monthly-fx-receipts"
 FIAT_CURRENCIES = tuple(k for k in SCALE if k not in {"SOL", "USD"})
@@ -89,6 +93,9 @@ def _row(fields):
             if len(value) > 4000 or any(not c.isprintable() and c not in "\r\n\t" for c in value):
                 raise InputError(f"Use up to 4,000 text characters for {FIELD_LABELS[key]}.", field=key)
             check_text(value.encode())
+        elif key == DEPOSIT_FIELD:
+            if value and not re.fullmatch(r"-?[0-9]{1,14}(?:\.[0-9]{1,9})?", value):
+                raise InputError(f"Use a decimal, with a minus sign for money returned, for {FIELD_LABELS[key]}.", field=key)
         elif key != "month":
             if value:
                 # Bound explicit decimal digits before arithmetic; reject NaN, exponents and signs.
@@ -179,6 +186,8 @@ def effective_month(row, recurring):
     out, used = dict(row), []
     if recurring:
         for key in INPUT_LABELS:
+            if key == DEPOSIT_FIELD:
+                continue
             if key == "management":
                 if row["management_usd"] == "" and row["management_estimate_pct"] == "":
                     source = "management_usd" if recurring["management_usd"] else "management_estimate_pct"
@@ -391,8 +400,11 @@ def _labor(row, surplus):
                 break_even_annual_usd=salary_limit, gaps=gaps)
 
 
-def calculate_month(fields, net_usd, *, gross_usd=None):
-    """Use complete priced protocol amounts or None. Outputs are unrounded Decimal USD."""
+def calculate_month(fields, net_usd, *, gross_usd=None, bond_usd=ZERO):
+    """Use complete priced protocol amounts or None. Outputs are unrounded Decimal USD.
+
+    A deposit is the month's own entry, zero included, else bond_usd (None when a bond is unknown).
+    """
     row = _row(fields)
     net, gross = _amount(net_usd), _amount(gross_usd)
     gaps = []
@@ -409,14 +421,24 @@ def calculate_month(fields, net_usd, *, gross_usd=None):
             gaps.append("Management fee estimate needs a complete, nonnegative gross USD valuation.")
     expenses["management_usd"] = management
     missing = [k for k, v in expenses.items() if v is None]
+    own_deposit = _amount(row[DEPOSIT_FIELD])
+    deposit = own_deposit if own_deposit is not None else bond_usd
+    deposit_source = "entered" if own_deposit is not None else "bond" if bond_usd else ""
+    if deposit is None:
+        missing.append(DEPOSIT_FIELD)
     gaps.extend("Missing " + FIELD_LABELS[key] + "." for key in missing)
-    known = sum((v for v in expenses.values() if v is not None), ZERO)
+    known_before = sum((v for v in expenses.values() if v is not None), ZERO)
+    known = known_before + (deposit or ZERO)
     if net is None:
         gaps.append("Net protocol revenue lacks a complete historical USD valuation.")
     subtotal = net - known if net is not None else None
     surplus = subtotal if not missing else None
-    labor = _labor(row, surplus)
+    # Break-even ignores deposits: they are not a running cost.
+    labor = _labor(row, surplus + (deposit or ZERO) if surplus is not None else None)
+    if labor["economic_profit_usd"] is not None:
+        labor["economic_profit_usd"] -= deposit or ZERO
     return dict(**{k: v for k, v in labor.items() if k != "gaps"},
-                month=row["month"], management_cost_usd=management, management_status=status,
+                month=row["month"], deposits_usd=deposit, deposit_source=deposit_source,
+                management_cost_usd=management, management_status=status,
                 actual_expenses_usd=actual, known_expenses_usd=known, missing_expenses=missing,
                 operating_subtotal_usd=subtotal, operating_surplus_usd=surplus, gaps=gaps + labor["gaps"])

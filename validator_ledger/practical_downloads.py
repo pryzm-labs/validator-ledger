@@ -126,6 +126,10 @@ def download(root, profile, query):
     recurring = finance.read_recurring(root)
     if recurring:
         receipt["recurring"] = recurring
+    from .practical_phase_bonds import receipt as bond_receipt
+    bonds = bond_receipt(root, profile["vote"])
+    if bonds is not None:   # a workspace without bonds keeps the receipt it had
+        receipt["phase_bonds"] = bonds
     # Monthly rows carry the inputs taken from recurring values as a list; exports show them as text.
     rows = [dict(r, recurring_inputs="; ".join(r["recurring_inputs"])) if isinstance(r.get("recurring_inputs"), list) else r
             for r in rows]
@@ -159,7 +163,7 @@ def download(root, profile, query):
                 + ('<p>Synthetic expense and labor assumptions accompany the public historical revenue.</p>' if profile.get("public_example") else '')
                 + ('<p>' + VAULT_ESTIMATE_NOTE + '</p>' if mode in {"B", "C"} and model.vault_estimate_enabled(profile) else '')
                 + summary_table(rows, columns, exact=True) + '<h2>Operating inputs · USD</h2>'
-                + summary_table(rows, ("month", *finance.EXPENSE_FIELDS, "management_cost_usd", "management_status", "status",
+                + summary_table(rows, ("month", *finance.EXPENSE_FIELDS, finance.DEPOSIT_FIELD, "management_cost_usd", "management_status", "status",
                                        *(("recurring_inputs",) if recurring else ())), exact=True)
                 + capital_html
                 + quality(rows).replace('<details>', '<details open>') + '<p>' + esc(notes) + '</p><p>'
