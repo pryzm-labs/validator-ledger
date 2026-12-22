@@ -409,7 +409,6 @@ def wallet_editor(registry, query):
 
 
 def loading(section, root, profile, *, query=None, compact=False):
-    from .practical_setup import steps
     task = profile["job"]
     title = {"stake": "Fetching historical delegation", "capital": "Fetching Kamino positions", "wallets": "Checking wallets",
              "verification": "Verifying epoch commissions",
@@ -434,9 +433,8 @@ def loading(section, root, profile, *, query=None, compact=False):
     if compact:
         return progress
     # Reached only before the first statement exists: later fetches leave the pages in place.
-    if profile.get("setup_pending"):
-        progress = steps(2) + progress
-    return progress + '<p class="retrieval-note">Your first statement will appear when the fetch finishes.</p>'
+    from .practical_setup_steps import continue_link
+    return progress + continue_link(profile) + '<p class="retrieval-note">Your first statement will appear when the fetch finishes.</p>'
 
 
 def render(section, root, profile, query, *, entered=None, error=""):

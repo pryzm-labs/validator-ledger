@@ -6,8 +6,9 @@ import pytest
 
 from tests.server import Forms, local_server
 from tests.test_dashboard import MONTH, add_and_finish, finish_job, synthetic_sources
+from validator_ledger import practical_finance as finance
 from validator_ledger import practical_revenue, practical_setup, validator_info
-from validator_ledger.dashboard_profile import VOTES, InputError, read_profile
+from validator_ledger.dashboard_profile import VOTES, InputError, read_profile, write_profile
 from validator_ledger.dashboard_validators import read_list
 
 KURASH, CHORUS = VOTES["public-kurash"], VOTES["public-chorus"]
@@ -186,3 +187,185 @@ def test_a_created_validator_uses_the_confirmed_values(tmp_path, monkeypatch):
         assert (saved["name"], saved["vote"], saved["start_month"], saved["end_month"]) == (
             "Harbor", KURASH, "2024-11", "2025-02")
         assert web.server.app.setup_draft is None
+
+
+# Costs and time, and finding the way back
+
+BLANK = {key: "" for key in ("mainnet_usd", "testnet_usd", "rpc_software_usd", "other_usd", "management_usd",
+                              "management_estimate_pct")}
+
+
+@pytest.fixture
+def fetching(tmp_path, monkeypatch):
+    """A validator just added, its first fetch held until release() ends it."""
+    started, finish = Event(), Event()
+
+    def capture(*args, on_progress, **kwargs):
+        on_progress("Looking up the first epoch in the reporting period")
+        started.set()
+        assert finish.wait(30)
+        return []
+
+    monkeypatch.setattr(practical_revenue, "capture_history", capture)
+    checked(monkeypatch)
+    with local_server(tmp_path / "home", require_login=False) as web:
+        web.post("/setup", "practical-check", dict(vote=KURASH, period="custom", start_month=MONTH, end_month=MONTH))
+        web.landed = location(web, "/setup?step=confirm", "practical-create")
+        assert started.wait(10)
+
+        def release():
+            finish.set()
+            finish_job(web, web.server.app.root)
+
+        try:
+            yield web, release
+        finally:
+            finish.set()
+
+
+@pytest.fixture
+def fetched(tmp_path, monkeypatch):
+    """A validator just added, its first fetch finished and nothing else entered."""
+    checked(monkeypatch)
+    with local_server(tmp_path / "home", require_login=False) as web:
+        add_and_finish(web, dict(vote=KURASH, start_month=MONTH, end_month=MONTH))
+        yield web
+
+
+def location(web, url, action, changes=None):
+    """Post a form and return the address the answer sends the browser to."""
+    app, seen = web.server.app, []
+    apply = app.apply
+    app.apply = lambda fields, files: seen.append(apply(fields, files)) or seen[-1]
+    try:
+        web.post(url, action, changes)
+    finally:
+        app.apply = apply
+    return seen[0]
+
+
+def redirected(web, path):
+    """Where a page sends the browser, or None when it answers itself."""
+    from http.client import HTTPConnection
+    conn = HTTPConnection("127.0.0.1", web.server.server_port, timeout=30)
+    try:
+        conn.request("GET", path)
+        answer = conn.getresponse()
+        answer.read()
+        return answer.headers.get("Location") if answer.status == 303 else None
+    finally:
+        conn.close()
+
+
+def state(web):
+    return read_profile(web.server.app.root).get("setup")
+
+
+def step_list(page):
+    return page.split('<ol class="steps"')[1].split("</ol>")[0]
+
+
+def test_fetch_history_opens_costs_beside_the_running_fetch(fetching):
+    web, release = fetching
+    assert web.landed == "/setup?step=costs"
+    page = web.get("/setup?step=costs").decode()
+    assert "p-setup-costs" in Forms(page.encode()).actions and "data-retrieval=" in page
+    assert 'data-page="/setup?step=costs"' in page and "<h1>Costs and time</h1>" in page
+    for label in ("Validator", "Costs and time", "Your stake (optional)", "First result"):
+        assert label in step_list(page)
+    assert step_list(page).count("aria-current") == 1 and 'href="/settings#period"' in step_list(page)
+    assert "fieldset disabled" not in page and "<noscript>" in page
+
+
+def test_costs_saved_during_the_fetch_survive_it(fetching):
+    web, release = fetching
+    assert location(web, "/setup?step=costs", "p-setup-costs", dict(mainnet_usd="1000")) != "/setup?step=costs"
+    release()
+    assert finance.read_recurring(web.server.app.root)["mainnet_usd"] == "1000"
+    assert state(web)["costs"] == "done"
+    assert 'href="/setup?step=costs"' in step_list(web.get("/setup?step=result").decode())
+    assert 'value="1000"' in web.get("/setup?step=costs").decode()
+
+
+def test_blank_costs_count_as_skipped(fetched):
+    web, root = fetched, fetched.server.app.root
+    web.post("/setup?step=costs", "p-setup-costs", BLANK)
+    assert state(web)["costs"] == "skipped" and finance.read_recurring(root) == {}
+    web.post("/setup?step=costs", "p-setup-costs", dict(mainnet_usd="0"))
+    assert state(web)["costs"] == "done"                     # zero is an answer
+    web.post("/setup?step=costs", "p-setup-skip")
+    assert state(web)["costs"] == "skipped" and finance.read_recurring(root)["mainnet_usd"] == "0"
+    web.post("/setup?step=costs", "p-setup-skip", dict(step="validator"), expected=400)
+
+
+def test_a_refused_cost_returns_to_the_step(fetched):
+    page = fetched.post("/setup?step=costs", "p-setup-costs", dict(mainnet_usd="abc"), expected=400).decode()
+    assert 'value="abc"' in page and '<ol class="steps"' in page and 'aria-invalid="true"' in page
+    assert "Use a nonnegative decimal for" in page and state(fetched)["costs"] == "open"
+
+
+def test_the_main_address_resumes_and_others_do_not(tmp_path, fetched):
+    web = fetched
+    assert redirected(web, "/") == "/setup?step=costs"
+    web.post("/setup?step=costs", "p-setup-costs", dict(mainnet_usd="1"))
+    onward = redirected(web, "/")
+    assert onward.startswith("/setup?step=") and onward != "/setup?step=costs"
+    for path in ("/validators", "/settings", "/overview", "/monthly"):
+        assert redirected(web, path) is None
+
+
+def test_setup_resumes_after_the_app_is_closed(tmp_path, monkeypatch):
+    checked(monkeypatch)
+    with local_server(tmp_path / "home", require_login=False) as web:
+        add_and_finish(web, dict(vote=KURASH, start_month=MONTH, end_month=MONTH))
+    with local_server(tmp_path / "home", require_login=False) as web:
+        assert redirected(web, "/") == "/setup?step=costs"
+
+
+def test_other_pages_offer_continue_setup(fetching):
+    web, release = fetching
+    page = web.get("/overview").decode()
+    assert '<a class="page-destination" href="/setup?step=costs">Continue setup</a>' in page
+    assert "Your first statement will appear" in page
+
+
+def test_overview_has_one_finish_note(fetched):
+    page = fetched.get("/overview").decode()
+    assert page.count("Finish setting up") == 1 and "Add your wallets" not in page
+    assert 'href="/setup?step=costs">Continue</a>' in page and ">Dismiss</button>" in page
+    fetched.post("/overview", "p-setup-done")
+    assert state(fetched) is None and "Finish setting up" not in fetched.get("/overview").decode()
+    assert redirected(fetched, "/") is None
+
+
+def test_older_validators_are_unchanged(fetched):
+    root = fetched.server.app.root
+    older = dict(read_profile(root), setup_pending=True)
+    older.pop("setup")
+    write_profile(root, older)
+    page = fetched.get("/").decode()
+    assert "<h1>Overview</h1>" in page and "Add your wallets to see what your own stake earns" in page
+    assert "Finish setting up" not in page
+    fetched.post("/overview", "p-setup-done")
+    assert "setup_pending" not in read_profile(root)
+
+
+def test_setup_addresses_without_setup_open_overview(fetched):
+    fetched.post("/overview", "p-setup-done")
+    assert redirected(fetched, "/setup?step=costs") == "/overview"
+    assert "practical-check" in Forms(fetched.get("/setup?step=nonsense")).actions
+
+
+def test_a_missing_key_stops_the_creation_before_anything_is_made(tmp_path, monkeypatch):
+    from validator_ledger import keys
+    checked(monkeypatch)
+
+    def refuse():
+        raise InputError("Validator Ledger needs both API keys to fetch data.")
+
+    with local_server(tmp_path / "home", require_login=False) as web:
+        confirm(web)
+        monkeypatch.setattr(keys, "require", refuse)
+        page = web.post("/setup?step=confirm", "practical-create", expected=400).decode()
+        assert "needs both API keys" in page and KURASH in page
+        assert read_list(tmp_path / "home") == []

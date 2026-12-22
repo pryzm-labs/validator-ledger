@@ -296,26 +296,27 @@ def test_steps_and_finish_setting_up(tmp_path, monkeypatch):
         try:
             assert started.wait(5)
             busy = web.get("/overview").decode()
-            assert '<ol class="steps"' in busy and "<form" not in busy
+            assert "Continue setup" in busy and "<form" not in busy
         finally:
             finish.set()
         finish_job(web, web.server.app.root)
         page = web.get("/overview").decode()
-        assert "Add your wallets to see what your own stake earns" in page and 'href="/stake?view=wallets"' in page
-        assert 'href="/monthly#recurring"' in page and "Finish setting up" not in page
+        assert "Finish setting up" in page and 'href="/setup?step=costs">Continue' in page
+        assert 'href="/monthly#recurring"' in page
         assert '<ol class="steps"' not in page
         web.post("/overview", "p-setup-done")
-        assert "Add your wallets to see what your own stake earns" not in web.get("/overview").decode()
-        assert "setup_pending" not in read_profile(web.server.app.root)
+        assert "Finish setting up" not in web.get("/overview").decode()
+        assert "setup" not in read_profile(web.server.app.root)
 
 
 def test_workspaces_without_the_flag_show_no_setup_panel(tmp_path):
     with local_server(tmp_path / "home", require_login=False) as web:
         root = add(web, KURASH, "Northwind", str(tmp_path / "north"))
         profile = read_profile(root)
-        profile.pop("setup_pending")
+        profile.pop("setup")
         write_profile(root, profile)
-        assert b"Add your wallets to see what your own stake earns" not in web.get("/overview")
+        page = web.get("/overview").decode()
+        assert "Add your wallets to see what your own stake earns" not in page and "Finish setting up" not in page
 
 
 def start(tmp_path, monkeypatch, capsys, home, *extra):

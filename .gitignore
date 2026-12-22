@@ -82,6 +82,7 @@
 !/validator_ledger/practical_revenue.py
 !/validator_ledger/practical_revenue_sources.py
 !/validator_ledger/practical_setup.py
+!/validator_ledger/practical_setup_steps.py
 !/validator_ledger/practical_sfdp.py
 !/validator_ledger/practical_stake.py
 !/validator_ledger/practical_stake_extra.py

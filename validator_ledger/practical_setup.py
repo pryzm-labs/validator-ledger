@@ -10,15 +10,7 @@ from .dashboard_validators import BUSY_LINE, default_directory, entries, period_
 from .evidence import child
 from .practical_dashboard import check_completed_month, completed_month_message, panel, table
 from .practical_jobs import retrieve
-
-
-SETUP_STEPS = ("Validator", "Fetch history", "Costs and time", "Your stake (optional)")
-
-
-def steps(current):
-    items = ''.join(('<li aria-current="step">' if number == current else '<li>') + esc(label) + '</li>'
-                    for number, label in enumerate(SETUP_STEPS, 1))
-    return f'<ol class="steps" aria-label="Setup steps">{items}</ol>'
+from .practical_setup_steps import address, new_state, steps
 
 
 PERIODS = (("last", "Last month"), ("twelve", "Last 12 months"), ("custom", "Choose months"))
@@ -141,7 +133,7 @@ def onboarding(home, entered=None, *, first_run=False, busy=False, step="", draf
                 + page_destination("/validators", "All validators") + '</div>')
     latest = last_completed_utc_month()
     if step == "confirm" and draft and entered is None:
-        return steps(1) + confirmation(home, draft, latest)
+        return steps("validator") + confirmation(home, draft, latest)
     if entered is None and step == "edit":
         entered = draft
     entered = entered or {}
@@ -152,7 +144,7 @@ def onboarding(home, entered=None, *, first_run=False, busy=False, step="", draf
                  'your costs, and profit by month and year.</p>'
                  '<p>Your data is kept on this computer, in the app’s folder.</p></div>')
     existing = entered.get("existing", "")
-    return (intro + steps(1) + '<div class="setup-layout">' + panel("Validator", check_form(entered, latest))
+    return (intro + steps("validator") + '<div class="setup-layout">' + panel("Validator", check_form(entered, latest))
             + f'<div><details{" open" if existing else ""}><summary>Open an existing folder</summary>'
             + form("open", field("Folder path", "directory", existing, required=True) + button("Open folder"))
             + '</details>' + example_panel() + '</div></div>')
@@ -177,6 +169,7 @@ def create(app, fields, demo):
     if not demo:
         check_completed_month(reporting(prepared)["end_month"])
         _vote(fields)
+        keys.require()        # before any folder is made
     if not directory:
         child(app.home, "validators").mkdir(mode=0o700, exist_ok=True)
         directory = str(app.home / "validators" / "public-example" if demo else default_directory(app.home, vote))
@@ -207,7 +200,7 @@ def _create(app, root, prepared, demo):
                         end_month="2025-02", synthetic="yes")
     p = app.activate(root, "practical-create", prepared)
     if not demo:
-        p["setup_pending"] = True
+        p["setup"] = new_state()
     if demo:
         entry = finance.default_month("2025-02")
         entry.update(mainnet_usd="1000", testnet_usd="200", management_usd="500", rpc_software_usd="100",
@@ -216,4 +209,6 @@ def _create(app, root, prepared, demo):
         finance.save_month(root, entry)
     retrieve(app, p, include_stake=True)
     app.setup_draft = None
+    if not demo:
+        return address("costs")
     return "/overview?retrieval=" + p["job"]["id"]

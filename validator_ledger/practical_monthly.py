@@ -114,8 +114,9 @@ def fill_source(inputs):
     return ""
 
 
-def recurring_form(values, *, editing, fill="", error=""):
-    body = ('<p class="hint">Costs are per month. Blank means unknown; enter 0 for none.</p>'
+def recurring_fields(values):
+    """The recurring form's inputs, without its buttons. Setup shows them too."""
+    return ('<p class="hint">Costs are per month. Blank means unknown; enter 0 for none.</p>'
             '<div class="field-grid expense-inputs">'
             + ''.join(field(COST_LABELS[key], key, values[key], "decimal", unit="USD") for key in INFRASTRUCTURE) + '</div>'
             + '<div class="field-grid expense-inputs">'
@@ -125,8 +126,11 @@ def recurring_form(values, *, editing, fill="", error=""):
             + '</div><p class="hint">Enter one. A month’s own invoice replaces either.</p>'
             + '<h3>Operator time</h3>' + time_fields(values)
             + '<details class="input-disclosure"><summary>Working schedule</summary>' + schedule_fields(values) + '</details>'
-            + '<p class="hint">Changes apply to every month without its own entry, including earlier months.</p>'
-            + '<div class="actions">' + button("Save recurring values")
+            + '<p class="hint">Changes apply to every month without its own entry, including earlier months.</p>')
+
+
+def recurring_form(values, *, editing, fill="", error=""):
+    body = (recurring_fields(values) + '<div class="actions">' + button("Save recurring values")
             + ('<a class="secondary-action" href="/monthly#recurring" data-swap="#recurring">Cancel</a>' if editing else '')
             + '</div>')
     intro = "" if editing else ('<p>Enter what is the same most months. A month uses these unless you enter something '

@@ -130,6 +130,9 @@ aside { width: 224px; background: var(--rail); color: var(--rail-text); position
   border: 1px solid var(--border-strong); font-size: var(--size-1); font-weight: 600; font-variant-numeric: tabular-nums }
 .steps li[aria-current] { color: var(--text); font-weight: 600 }
 .steps li[aria-current]::before { background: var(--accent); border-color: var(--accent); color: var(--on-accent) }
+.steps li.done::before { border-color: var(--accent); color: var(--accent) }
+.steps + .retrieval { padding-block: .8rem }
+.steps + .retrieval progress { height: .5rem; margin: .5rem 0 }
 .setup-next { margin: 0 0 .8rem; padding-left: 1.1rem }
 .setup-next li { margin: .25rem 0 }
 #forget form { display: inline-block; margin-right: 1rem }

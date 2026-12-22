@@ -448,21 +448,20 @@ def test_no_list_while_a_fetch_runs(partial):
     assert "Needs attention" not in page and "data-retrieval=" in page and 'id="monthly-chart"' in page
 
 
-def test_setup_shows_the_wallet_note_with_dismiss(partial):
+def test_unfinished_setup_shows_one_note_with_dismiss(partial):
     from tests.server import Forms
     from validator_ledger.dashboard_profile import read_profile
     web, root = partial
     page = web.get("/overview").decode()
-    assert "Finish setting up" not in page
+    assert "Add your wallets" not in page
     items = attention_list(page)
-    assert items[-1] == ("Note", "Add your wallets to see what your own stake earns (optional).", "Add wallets",
-                         "/stake?view=wallets")
+    assert items[-1] == ("Note", "Finish setting up", "Continue", "/setup?step=costs")
     assert items[0][1] == "April 2025 has no costs or time entered."
     assert "p-setup-done" in Forms(page.encode()).actions and ">Dismiss</button>" in page
     web.post("/overview", "p-setup-done")
     after = web.get("/overview").decode()
-    assert "Add your wallets" not in after and "p-setup-done" not in Forms(after.encode()).actions
-    assert "setup_pending" not in read_profile(root)
+    assert "Finish setting up" not in after and "p-setup-done" not in Forms(after.encode()).actions
+    assert "setup" not in read_profile(root)
 
 
 def test_the_month_count_sits_with_the_figure_it_describes():

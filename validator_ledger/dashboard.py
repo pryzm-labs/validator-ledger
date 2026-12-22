@@ -192,7 +192,29 @@ class Dashboard:
             busy = (running and task.get("kind") != "wallets" and not task.get("revenue_ready")
                     and not p.get("revenue_digest"))
             form_waiting.set(practical_forms.BUSY_ACTIONS if running else None)
-            if busy:
+
+            def with_rejection(draw):
+                """A rejected save is shown again inside the form it came from, with what was typed."""
+                nonlocal error
+                rejected = (dict(action=entered.get("action"), fields=entered, message=error, field=field)
+                            if entered is not None and error else None)
+                marker = form_rejected.set(rejected)
+                try:
+                    shown = draw()
+                finally:
+                    form_rejected.reset(marker)
+                if rejected:
+                    shown = reveal(shown)
+                    if rejected.get("placed"):
+                        error = ""
+                return shown
+
+            from .practical_setup_steps import LABELS, page as setup_page, shown_step
+            step = shown_step(p, query) if section == "setup" else ""
+            if step:
+                # Setup carries on beside the first fetch, so its pages never wait behind the progress screen.
+                body = with_rejection(lambda: setup_page(step, self.root, p, query))
+            elif busy:
                 from .practical_dashboard import loading
                 body = loading(section, self.root, p, query=query)
             elif section == "validators":
@@ -208,23 +230,13 @@ class Dashboard:
                             + '</div>' + body)
             else:
                 from .practical_dashboard import render
-                # A rejected save is shown again inside the form it came from, with what was typed.
-                rejected = (dict(action=entered.get("action"), fields=entered, message=error, field=field)
-                            if entered is not None and error else None)
-                marker = form_rejected.set(rejected)
-                try:
-                    if section == "monthly" and entered is not None:
-                        body = render(section, self.root, p, query, entered=entered, error=error)
-                        error = ""
-                    else:
-                        body = render(section, self.root, p, query)
-                finally:
-                    form_rejected.reset(marker)
-                if rejected:
-                    body = reveal(body)
-                    if rejected.get("placed"):
-                        error = ""
-            page_title = ""
+                if section == "monthly" and entered is not None:
+                    typed = error
+                    body = with_rejection(lambda: render(section, self.root, p, query, entered=entered, error=typed))
+                    error = ""
+                else:
+                    body = with_rejection(lambda: render(section, self.root, p, query))
+            page_title = LABELS[step] if step else ""
             parent_page = None
             if section == "stake" and p:
                 from .practical_stake_tabs import navigation

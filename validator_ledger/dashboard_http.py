@@ -205,6 +205,12 @@ class Handler(BaseHTTPRequestHandler):
                                 if part and unquote_plus(part.partition("=")[0]) != "view")
                 location = "/stake?view=scenarios" + ("&" + kept if kept else "")
                 return self.reply(303, headers=[("Location", location)])
+            if url.path in {"/", "/setup"}:
+                from .practical_setup_steps import redirect
+                with app.lock:
+                    location = redirect(url.path, query, app.profile())
+                if location:
+                    return self.reply(303, headers=[("Location", location)])
             page = app.render(url.path.lstrip("/") or "overview", query)
             check_text(unescape(page).encode())
             scripts = page_scripts(page)
