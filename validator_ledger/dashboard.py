@@ -225,10 +225,11 @@ class Dashboard:
                 body = validators_page(entries(self.home, self.root, probe_lock=True),
                                        busy=running, forget_id=query.get("forget", ""))
             elif section == "setup":
-                from .practical_setup import onboarding
+                from .practical_setup import onboarding, replacement
                 listed = read_list(self.home)
                 body = onboarding(self.home, entered, first_run=not listed, busy=running,
-                                  step=query.get("step", ""), draft=self.setup_draft)
+                                  step=query.get("step", ""), draft=self.setup_draft,
+                                  unfinished=replacement(self.home, self.root, p))
                 if listed and not p:
                     body = ('<div class="page-destinations">' + page_destination("/validators", "All validators")
                             + '</div>' + body)
@@ -298,12 +299,12 @@ class Dashboard:
 
     def check_validator(self, fields):
         """Look the address up before anything is created. The lookup can take a while, so the lock is released for it."""
-        from .practical_setup import prepare_check
+        from .practical_setup import prepare_check, refuse_other_replacement
         from .validator_info import check
         with self.lock:
             p = self.profile()
             self.require_current(p, fields, bool(p) and p.get("job", {}).get("state") == "Running")
-            draft = prepare_check(self.home, fields)
+            draft = dict(prepare_check(self.home, fields), replaces=refuse_other_replacement(self, fields))
         result = check(draft["vote"])
         with self.lock:
             self.setup_draft = dict(draft, result=result)

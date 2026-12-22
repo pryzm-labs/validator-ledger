@@ -463,7 +463,8 @@ def render(section, root, profile, query, *, entered=None, error=""):
                       f'<a href="{href}">Retry from {esc(destination)}</a></p>')
         if not profile.get("revenue_digest") and (section in {"overview", "reports"} or (
                 section == "stake" and current_tab(query) == "scenarios")):
-            return notice
+            from .practical_setup_steps import failure_panel
+            return (section == "overview" and failure_panel(profile)) or notice
     elif job_status.get("state") == "Complete" and job_status.get("id") == query.get("retrieval") and query.get("retrieval"):
         notice = '<p class="retrieval-result" role="status">' + esc(job_status["message"]) + '</p>'
     capital_view = section == "stake" and query.get("view") == "capital"

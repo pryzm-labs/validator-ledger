@@ -2,15 +2,16 @@
 import os
 from pathlib import Path
 
-from . import evidence, keys, practical_finance as finance
+from . import evidence, keys, practical_finance as finance, practical_stake as stake
 from .allocation import last_completed_utc_month
 from .dashboard_html import button, esc, form, grid, input_field as field, page_destination
 from .dashboard_profile import VOTES, InputError, case_for_vote, read_profile, reporting, text_field, workspace
-from .dashboard_validators import BUSY_LINE, default_directory, entries, period_label, short_vote
+from .dashboard_validators import (BUSY_LINE, default_directory, directory_for, entries, forget, period_label, read_list,
+                                   same_folder, short_vote)
 from .evidence import child
 from .practical_dashboard import check_completed_month, completed_month_message, panel, table
 from .practical_jobs import retrieve
-from .practical_setup_steps import address, new_state, steps
+from .practical_setup_steps import address, first_open, new_state, replaceable, steps
 
 
 PERIODS = (("last", "Last month"), ("twelve", "Last 12 months"), ("custom", "Choose months"))
@@ -66,6 +67,24 @@ def prepare_check(home, fields):
     return dict(vote=vote, name=name, start_month=start, end_month=end, directory=directory, period="custom")
 
 
+def refuse_other_replacement(app, fields):
+    """A form that names a validator to replace may only name the open one, and only before it has a statement."""
+    ident = fields.get("replaces", "")
+    if ident and not (app.root and same_folder(directory_for(app.home, ident), app.root) and replaceable(app.profile())):
+        raise InputError("Only the open validator can be replaced, and only before its first fetch has finished.")
+    return ident
+
+
+def replacement(home, root, profile):
+    """Step 1 filled in from the open validator, to be replaced by the one that is created. None when it can't be."""
+    ident = next((row["id"] for row in read_list(home) if root and same_folder(row["directory"], root)), "")
+    if not ident or not replaceable(profile):
+        return None
+    name = "" if profile["name"] == short_vote(profile["vote"]) else profile["name"]
+    return dict(vote=profile["vote"], name=name, start_month=profile["start_month"], end_month=profile["end_month"],
+                replaces=ident, wallets=bool(profile.get("setup_wallets") or stake.wallets(root, profile["vote"])))
+
+
 def _hidden(values, names):
     return ''.join(f'<input type="hidden" name="{name}" value="{esc(values.get(name, ""))}">' for name in names)
 
@@ -81,8 +100,9 @@ def check_form(entered, latest):
     missing = keys.problems()
     readiness = ('<ul class="readiness">' + ''.join(f'<li>{esc(line)}</li>' for line in (*missing, keys.PAGE_HOW_TO))
                  + '</ul>') if missing else ''
-    return form("practical-check",
-        field("Validator vote account", "vote", entered.get("vote", ""), required=True)
+    replaces = _hidden(entered, ("replaces",)) if entered.get("replaces") else ""
+    return form("practical-check", replaces
+        + field("Validator vote account", "vote", entered.get("vote", ""), required=True)
         + f'<label>Name (optional)<input name="name" type="text" value="{esc(entered.get("name", ""))}" '
           'placeholder="Northwind" maxlength="120"></label>'
         + '<fieldset class="period-choice"><legend>Period</legend><div class="stake-choices">' + choices + '</div>'
@@ -115,19 +135,19 @@ def confirmation(home, draft, latest):
     if draft["directory"]:
         facts.append(["Data folder", esc(draft["directory"])])
     listed = ""
-    if any(row["vote"] == draft["vote"] for row in entries(home, None)):
+    if any(row["vote"] == draft["vote"] and row["id"] != draft["replaces"] for row in entries(home, None)):
         listed = ('<p class="hint">This validator is already in your list. <a href="/validators">Open it from Validators</a>, '
                   'or continue to add it again with its own data.</p>')
-    again = (form("practical-check", _hidden(draft, (*CREATE_FIELDS, "period"))
+    again = (form("practical-check", _hidden(draft, (*CREATE_FIELDS, "period", "replaces"))
                   + button("Try again", busy="Checking the address…")) if state == "unreachable" else "")
     go = "Fetch history" if state == "vote" else "Continue without checking"
     return panel("Validator", found + table(["Detail", "Value"], facts, row_headers=True) + listed
                  + '<div class="actions setup-actions">' + again
-                 + form("practical-create", _hidden(draft, CREATE_FIELDS) + button(go))
+                 + form("practical-create", _hidden(draft, (*CREATE_FIELDS, "replaces")) + button(go))
                  + '<a href="/setup?step=edit">Change</a></div>')
 
 
-def onboarding(home, entered=None, *, first_run=False, busy=False, step="", draft=None):
+def onboarding(home, entered=None, *, first_run=False, busy=False, step="", draft=None, unfinished=None):
     if busy:
         return (f'<p class="busy-line">{esc(BUSY_LINE)}</p><div class="page-destinations">'
                 + page_destination("/validators", "All validators") + '</div>')
@@ -136,9 +156,15 @@ def onboarding(home, entered=None, *, first_run=False, busy=False, step="", draf
         return steps("validator") + confirmation(home, draft, latest)
     if entered is None and step == "edit":
         entered = draft
+    if entered is None and step == "replace":
+        entered = unfinished
     entered = entered or {}
     intro = ''
-    if first_run:
+    if entered.get("replaces"):
+        intro = ('<p class="report-note">The unfinished validator is taken off the list when the new one is created. '
+                 'Its folder is kept, and the recurring costs you entered are copied.'
+                 + (" Wallets you entered are not copied." if (unfinished or {}).get("wallets") else "") + '</p>')
+    elif first_run:
         intro = ('<div class="setup-intro">'
                  '<p>Validator Ledger works out what a Solana validator earned: protocol revenue per epoch, '
                  'your costs, and profit by month and year.</p>'
@@ -170,6 +196,8 @@ def create(app, fields, demo):
         check_completed_month(reporting(prepared)["end_month"])
         _vote(fields)
         keys.require()        # before any folder is made
+    replaces = refuse_other_replacement(app, fields)
+    carried = (finance.read_recurring(app.root), app.profile()["setup"]["costs"]) if replaces else ({}, "open")
     if not directory:
         child(app.home, "validators").mkdir(mode=0o700, exist_ok=True)
         directory = str(app.home / "validators" / "public-example" if demo else default_directory(app.home, vote))
@@ -179,7 +207,7 @@ def create(app, fields, demo):
         fresh.append(part)
         part = part.parent
     try:
-        return _create(app, workspace(directory), prepared, demo)
+        location = _create(app, workspace(directory), prepared, demo, carried)
     except BaseException:
         for folder in fresh:
             try:
@@ -187,9 +215,12 @@ def create(app, fields, demo):
             except OSError:
                 break
         raise
+    if replaces:
+        forget(app.home, replaces)        # last, so a refused creation keeps the validator it was to replace
+    return location
 
 
-def _create(app, root, prepared, demo):
+def _create(app, root, prepared, demo, carried):
     if demo and child(root, "dashboard-profile.json").exists():
         if not read_profile(root).get("public_example"):
             raise InputError("Choose an empty example directory.")
@@ -200,7 +231,10 @@ def _create(app, root, prepared, demo):
                         end_month="2025-02", synthetic="yes")
     p = app.activate(root, "practical-create", prepared)
     if not demo:
-        p["setup"] = new_state()
+        costs, answer = carried
+        if costs:
+            finance.save_recurring(root, costs)
+        p["setup"] = dict(new_state(), costs="done" if costs else answer)
     if demo:
         entry = finance.default_month("2025-02")
         entry.update(mainnet_usd="1000", testnet_usd="200", management_usd="500", rpc_software_usd="100",
@@ -210,5 +244,5 @@ def _create(app, root, prepared, demo):
     retrieve(app, p, include_stake=True)
     app.setup_draft = None
     if not demo:
-        return address("costs")
+        return address(first_open(p))
     return "/overview?retrieval=" + p["job"]["id"]

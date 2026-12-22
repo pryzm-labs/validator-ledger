@@ -243,7 +243,7 @@ class Handler(BaseHTTPRequestHandler):
             if action in SETUP_ACTIONS and not practical_only:
                 section, query = "setup", {}
                 entered = ({"existing": fields.get("directory", "")} if action == "open" else
-                           {key: fields[key] for key in ("name", "vote", "period", "start_month", "end_month", "directory")
+                           {key: fields[key] for key in ("name", "vote", "period", "start_month", "end_month", "directory", "replaces")
                             if key in fields})
             else:
                 with app.lock:

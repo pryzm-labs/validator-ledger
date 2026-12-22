@@ -643,3 +643,107 @@ def test_open_the_dashboard_ends_setup(fetched):
     assert ">Open the dashboard</button>" in fetched.get(RESULT).decode()
     assert location(fetched, RESULT, "p-setup-done") == "/overview"
     assert state(fetched) is None and redirected(fetched, "/") is None
+
+
+# When the first fetch fails
+
+@pytest.fixture
+def failed(tmp_path, monkeypatch, checks):
+    """A validator whose first fetch stopped at its source."""
+    failing(monkeypatch)
+    checked(monkeypatch)
+    with local_server(tmp_path / "home", require_login=False) as web:
+        web.add_validator(dict(vote=KURASH, name="Harbor", start_month=MONTH, end_month=MONTH))
+        settle(web)
+        assert read_profile(web.server.app.root)["job"]["state"] == "Failed"
+        yield web
+
+
+def recovered(monkeypatch):
+    monkeypatch.setattr(practical_revenue, "capture_history", lambda *a, **k: [])
+
+
+@pytest.mark.parametrize("path", ["/setup?step=costs", STAKE, RESULT, "/overview"])
+def test_a_failed_first_fetch_offers_three_ways_on(failed, path):
+    page = failed.get(path).decode()
+    assert "Retrieval stopped. Last step:" in page and page.count("Retrieval stopped.") == 1
+    assert ">Try again</button>" in page and 'href="/setup?step=replace">Change validator</a>' in page
+    assert 'href="/settings#period">Change period</a>' in page
+
+
+def test_the_failure_choices_go_once_there_is_a_statement(fetched):
+    root = fetched.server.app.root
+    profile = read_profile(root)
+    profile["job"].update(state="Failed", message="Retrieval stopped. Last step: Checking wallets.")
+    write_profile(root, profile)
+    for path in (RESULT, "/overview"):
+        assert "p-setup-retry" not in Forms(fetched.get(path)).actions
+    assert "Retrieval stopped. Last step: Checking wallets." in fetched.get("/overview").decode()
+
+
+def test_try_again_restarts_the_fetch_and_returns_to_the_open_step(failed, monkeypatch):
+    seen = []
+    monkeypatch.setattr(practical_revenue, "capture_history", lambda *a, **k: seen.append(k["reingest"]) or [])
+    failed.post("/setup?step=costs", "p-setup-costs", dict(mainnet_usd="1000"))
+    assert location(failed, RESULT, "p-setup-retry") == STAKE
+    settle(failed)
+    saved = read_profile(failed.server.app.root)
+    assert saved["job"]["kind"] == "revenue" and saved["job"]["state"] == "Complete" and seen == [False]
+
+
+def test_change_validator_carries_the_costs_and_drops_the_old_one(failed, monkeypatch):
+    home, old = failed.server.app.home, failed.server.app.root
+    failed.post("/setup?step=costs", "p-setup-costs", dict(mainnet_usd="1000", monthly_hours="10"))
+    before = finance.read_recurring(old)
+    page = failed.get("/setup?step=replace").decode()
+    for value in ("Harbor", KURASH, MONTH):
+        assert f'value="{value}"' in page
+    recovered(monkeypatch)
+    failed.post("/setup?step=replace", "practical-check", dict(vote=CHORUS))
+    assert "Harbor" in failed.get("/setup?step=edit").decode()
+    assert Forms(failed.get("/setup?step=edit")).actions["practical-check"]["replaces"] == read_list(home)[0]["id"]
+    assert location(failed, "/setup?step=confirm", "practical-create") == STAKE
+    settle(failed)
+    new = failed.server.app.root
+    assert new != old and finance.read_recurring(new) == before and read_profile(new)["vote"] == CHORUS
+    assert state(failed) == {"costs": "done", "stake": "open"}
+    assert [entry["directory"] for entry in read_list(home)] == [str(new)]
+    assert read_profile(old)["vote"] == KURASH and finance.read_recurring(old) == before
+
+
+def test_change_validator_says_wallets_are_not_kept(failed):
+    assert "Wallets you entered are not copied" not in failed.get("/setup?step=replace").decode()
+    failed.post(STAKE, "p-setup-wallets", dict(OWNED, addresses=WALLET))
+    assert "Wallets you entered are not copied" in failed.get("/setup?step=replace").decode()
+
+
+def test_replacing_is_refused_once_a_statement_exists(fetched):
+    app = fetched.server.app
+    listed, saved = read_list(app.home), read_profile(app.root)
+    assert "replaces" not in Forms(fetched.get("/setup?step=replace")).actions["practical-check"]
+    for ident in (listed[0]["id"], "0" * 32):
+        fetched.post("/setup", "practical-check", dict(vote=CHORUS, replaces=ident), expected=400)
+        fetched.post("/setup", "practical-check", dict(vote=CHORUS))
+        fetched.post("/setup?step=confirm", "practical-create", dict(replaces=ident), expected=400)
+    assert read_list(app.home) == listed and read_profile(app.root) == saved
+
+
+def test_replacing_a_validator_that_is_not_open_is_refused(failed, tmp_path, monkeypatch):
+    app = failed.server.app
+    first = read_list(app.home)[0]["id"]
+    recovered(monkeypatch)
+    failed.add_validator(dict(vote=CHORUS, start_month=MONTH, end_month=MONTH))
+    settle(failed)
+    failed.post("/setup", "practical-check", dict(vote=CHORUS, replaces=first), expected=400)
+    assert first in [entry["id"] for entry in read_list(app.home)]
+
+
+def test_a_failed_replacement_keeps_the_old_validator(failed, tmp_path):
+    app, taken = failed.server.app, tmp_path / "taken"
+    taken.mkdir(mode=0o700)
+    (taken / "notes.txt").write_text("Not empty")
+    listed, root = read_list(app.home), app.root
+    failed.post("/setup?step=replace", "practical-check", dict(vote=CHORUS, directory=str(taken)))
+    page = failed.post("/setup?step=confirm", "practical-create", expected=400)
+    assert Forms(page).actions["practical-check"]["replaces"] == listed[0]["id"]
+    assert read_list(app.home) == listed and app.root == root

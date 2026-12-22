@@ -88,6 +88,23 @@ def _progress(step, root, profile, query):
     return ""
 
 
+def replaceable(profile):
+    """Whether the open validator is an unfinished one with no statement yet, so another can take its place."""
+    return bool(profile and profile.get("setup") and not profile.get("revenue_digest"))
+
+
+def failure_panel(profile):
+    """What stopped the first fetch and the ways on, or "" when it has not stopped or a statement exists."""
+    job = profile.get("job", {})
+    if not replaceable(profile) or job.get("state") not in {"Failed", "Interrupted"}:
+        return ""
+    return ('<section class="panel" id="fetch-stopped"><h2>The fetch stopped</h2>'
+            f'<p class="notice" role="alert">{esc(job["message"])}</p>'
+            '<p>Trying again reuses what was already saved.</p><div class="actions setup-actions">'
+            + form("p-setup-retry", button("Try again"))
+            + '<a href="/setup?step=replace">Change validator</a><a href="/settings#period">Change period</a></div></section>')
+
+
 def _skip(step):
     """The form behind a step's Skip button, which sits beside Save in the step's own form."""
     return form("p-setup-skip", f'<input type="hidden" name="step" value="{step}">', ident="setup-skip")
@@ -231,7 +248,7 @@ PAGES = {"costs": costs_page, "stake": stake_page, "result": result_page}
 
 
 def page(step, root, profile, query):
-    return steps(step, profile) + _progress(step, root, profile, query) + PAGES[step](root, profile)
+    return steps(step, profile) + _progress(step, root, profile, query) + failure_panel(profile) + PAGES[step](root, profile)
 
 
 def continue_link(profile):
@@ -249,6 +266,10 @@ def submit(app, p, fields):
         return "/overview"
     if not p.get("setup"):
         raise InputError("Setup is already finished. Open Overview to continue.")
+    if action == "p-setup-retry":
+        from .practical_jobs import retrieve
+        retrieve(app, p, include_stake=True)
+        return address(first_open(p))
     if action == "p-setup-skip":
         step = fields.get("step")
         if step not in p["setup"]:
