@@ -1,5 +1,6 @@
 """Phase bonds: decoding, events, capture, confirmation and USD per month, all from synthetic data."""
 import base64
+import struct
 from datetime import datetime, timezone
 from decimal import Decimal as D
 from hashlib import sha256
@@ -58,7 +59,7 @@ class Chain:
     def __init__(self):
         self.accounts = {IDENTITY: [(BOND, bond_bytes())]}
         self.signatures, self.transactions, self.calls = {}, {}, []
-        self.fail = None
+        self.fail, self.pool = None, None
 
     def add(self, tx):
         sig = tx["transaction"]["signatures"][0]
@@ -77,6 +78,11 @@ class Chain:
                     for a, b in self.accounts.get(identity, [])], "digest"
         if method == "getSignaturesForAddress":
             return list(self.signatures.get(params[0], [])), "digest"
+        if method == "getAccountInfo":   # the jphaseLST stake pool
+            assert params[0] == phase_bonds.JPHASE["pool"]
+            value = self.pool and dict(owner=phase_bonds.JPHASE["program"],
+                                       data=[base64.b64encode(self.pool).decode(), "base64"])
+            return dict(value=value), "digest"
         return self.transactions[params[0]], "digest"
 
 
@@ -110,9 +116,10 @@ def test_a_posting_and_its_refund_are_the_funding_wallets_whole_change():
     post = bond_tx(signature("post"), at(5), -24_999_617_613)
     refund = bond_tx(signature("refund"), at(10, month=11), 24_835_062_915)
     assert phase_bonds.bond_events(post, BOND, WALLET) == [dict(
-        kind="posted", lamports=24_999_617_613, at=at(5), signature=signature("post"), elsewhere=False)]
+        kind="posted", lamports=24_999_617_613, tokens=0, at=at(5), signature=signature("post"), elsewhere=False)]
     assert phase_bonds.bond_events(refund, BOND, WALLET) == [dict(
-        kind="returned", lamports=24_835_062_915, at=at(10, month=11), signature=signature("refund"), elsewhere=False)]
+        kind="returned", lamports=24_835_062_915, tokens=0, at=at(10, month=11), signature=signature("refund"),
+        elsewhere=False)]
     # Another program, or this program without the bond's account, is never a posting or refund: a wallet loss
     # there is unrecognised, and a gain is nothing.
     for other in (dict(program=OTHER), dict(bond=OTHER)):
@@ -1106,3 +1113,165 @@ def test_a_public_example_lists_no_bond_items(tmp_path, monkeypatch):
         write_profile(root, {**read_profile(root), "public_example": True})
         shown = attention_panel(web)
     assert "Phase bond" not in shown
+
+
+# Real bonds (checked against every public bond on mainnet, December 2026) reuse their account: dissolving closes it,
+# and the same wallet backing the same validator posts again at the same address. Each posting and its refund is a
+# round of its own, and a refund is valued at its own round's posting price.
+def test_a_bond_posted_again_after_its_refund_starts_a_new_round(tmp_path):
+    chain = Chain()
+    for tag, stamp, change in (("post1", at(5), -25 * SOL), ("back1", at(20), 24_840_000_000),
+                               ("post2", at(3, month=11), -25 * SOL), ("back2", at(25, month=11), 24_800_000_000)):
+        chain.add(bond_tx(signature(tag), stamp, change))
+    bonds.capture_bonds(tmp_path, PROFILE, HISTORY, call=chain)
+    bonds.save_choice(tmp_path, VOTE, BOND, True)
+    events = bonds.bonds(tmp_path, VOTE)[0]["events"]
+    assert [e["kind"] for e in events] == ["posted", "returned", "posted", "returned"]
+    hourly = prices(a=(at(5), 200), b=(at(20), 210), c=(at(3, month=11), 300), d=(at(25, month=11), 310))
+    # October: 25 x 200 out, 24.84 x 200 back = 32. November: 25 x 300 out, 24.8 x 300 back = 60.
+    assert bonds.bond_usd_by_month(tmp_path, PROFILE, hourly) == {"2026-10": D("32"), "2026-11": D("60")}
+    assert bonds.bond_lamports_by_month(tmp_path, PROFILE) == {"2026-10": 160_000_000, "2026-11": 200_000_000}
+
+
+def test_a_bond_posted_again_is_held_again_and_listed_by_its_latest_posting(tmp_path):
+    from validator_ledger.practical_bond_pages import bond_list, still_held
+    chain = Chain()
+    for tag, stamp, change in (("post1", at(5), -25 * SOL), ("back1", at(20), 24_840_000_000),
+                               ("post2", at(3, month=11), -30 * SOL)):
+        chain.add(bond_tx(signature(tag), stamp, change))
+    bonds.capture_bonds(tmp_path, PROFILE, HISTORY, call=chain)
+    bond = bonds.bonds(tmp_path, VOTE)[0]
+    assert still_held(bond, "2026-11") and not still_held(bond, "2026-10")
+    listed = bond_list([bond])
+    assert "3 November 2026" in listed and "30.00 SOL" in listed
+
+
+# A bond paid with jphaseLST the wallet already holds (Squads vaults do this): its SOL change is only the account
+# rent, so the tokens are valued at the pool's SOL per token for their epoch.
+TOKEN_ACCOUNT_KEY = encode58(sha256(b"synthetic jphaselst token account").digest())
+
+
+def pool_bytes(total, supply, epoch):
+    data = bytearray(346)
+    data[0] = 1
+    data[130:162] = decode58(phase_bonds.JPHASE["reserve"])
+    data[162:194] = decode58(phase_bonds.JPHASE["mint"])
+    struct.pack_into("<QQQ", data, 258, total, supply, epoch)
+    return bytes(data)
+
+
+def token_tx(sig, stamp, change, tokens, *, balance=30 * SOL):
+    """A bond transaction where the wallet's lamports change by ``change`` and its jphaseLST by ``tokens``."""
+    tx = bond_tx(sig, stamp, change)
+    tx["transaction"]["message"]["accountKeys"].append(dict(pubkey=TOKEN_ACCOUNT_KEY, signer=False, writable=True))
+    meta = tx["meta"]
+    meta["preBalances"].append(2_039_280)
+    meta["postBalances"].append(2_039_280)
+    def row(amount):
+        return dict(accountIndex=3, mint=phase_bonds.JPHASE["mint"], owner=WALLET,
+                    uiTokenAmount=dict(amount=str(amount), decimals=9, uiAmount=amount / SOL))
+    meta.update(preTokenBalances=[row(balance)], postTokenBalances=[row(balance + tokens)])
+    return tx
+
+
+def token_bond(tmp_path, pool):
+    chain = Chain()
+    chain.add(token_tx(signature("post"), at(5), -3_600_000, -21_770_000_000))
+    chain.add(token_tx(signature("back"), at(10, month=11), 3_500_000, 21_770_000_000))
+    chain.pool = pool
+    result = bonds.capture_bonds(tmp_path, PROFILE, HISTORY, call=chain)
+    bonds.save_choice(tmp_path, VOTE, BOND, True)
+    return result, bonds.bonds(tmp_path, VOTE)[0]
+
+
+def test_a_bond_paid_in_jphaselst_counts_the_tokens_at_the_pool_rate(tmp_path):
+    # 1.1 SOL per token: 21.77 tokens are 23.947 SOL, plus the account rent the wallet paid and got back.
+    result, bond = token_bond(tmp_path, pool_bytes(1_100 * SOL, 1_000 * SOL, 900))
+    assert result == dict(found=1, unchecked=False)
+    assert [(e["kind"], e["lamports"], e["tokens"]) for e in bond["events"]] == [
+        ("posted", 23_950_600_000, 21_770_000_000), ("returned", 23_950_500_000, 21_770_000_000)]
+    assert bonds.bond_lamports_by_month(tmp_path, PROFILE) == {"2026-10": 23_950_600_000, "2026-11": -23_950_500_000}
+    from validator_ledger.practical_bond_pages import bond_list
+    assert "23.95 SOL" in bond_list([bond]) and "paid as 21.77 jphaseLST" in bond_list([bond])
+
+
+def test_a_bond_paid_in_jphaselst_without_a_pool_rate_is_unknown(tmp_path):
+    result, bond = token_bond(tmp_path, None)
+    assert result["unchecked"] is True
+    assert [e["lamports"] for e in bond["events"]] == [None, None]
+    assert bonds.bond_lamports_by_month(tmp_path, PROFILE) == {"2026-10": None, "2026-11": None}
+    assert bonds.bond_usd_by_month(tmp_path, PROFILE, prices(p=(at(5), 200), r=(at(10, month=11), 300))) == {
+        "2026-10": None, "2026-11": None}
+
+
+def test_a_bond_paid_in_sol_that_leaves_jphaselst_over_counts_the_net(tmp_path):
+    # A real shape: the wallet pays 25 SOL, the swap mints more jphaseLST than the bond takes and 0.66 come back.
+    # At 1.1 SOL per token that is 0.726 SOL back, so 24.274 SOL were posted.
+    chain = Chain()
+    chain.add(token_tx(signature("post"), at(5), -25 * SOL, 660_000_000))
+    chain.pool = pool_bytes(1_100 * SOL, 1_000 * SOL, 900)
+    bonds.capture_bonds(tmp_path, PROFILE, HISTORY, call=chain)
+    [event] = bonds.bonds(tmp_path, VOTE)[0]["events"]
+    assert (event["kind"], event["lamports"], event["tokens"]) == ("posted", 24_274_000_000, -660_000_000)
+
+
+def test_an_unvalued_posting_ends_the_last_rounds_leftover(tmp_path):
+    # Round 1 leaves 10 SOL unrefunded. Round 2 is paid in jphaseLST with no pool rate, so its refund can't be
+    # valued at its own posting price either: its month is unknown, not priced from round 1's leftover.
+    chain = Chain()
+    chain.add(bond_tx(signature("post1"), at(1), -100 * SOL))
+    chain.add(bond_tx(signature("back1"), at(5), 90 * SOL))
+    chain.add(token_tx(signature("post2"), at(20), -3_600_000, -21_770_000_000))
+    chain.add(bond_tx(signature("back2"), at(10, month=11), 100 * SOL))
+    bonds.capture_bonds(tmp_path, PROFILE, HISTORY, call=chain)
+    bonds.save_choice(tmp_path, VOTE, BOND, True)
+    hourly = prices(a=(at(1), 200), b=(at(5), 200), c=(at(20), 200), d=(at(10, month=11), 300))
+    assert bonds.bond_usd_by_month(tmp_path, PROFILE, hourly)["2026-11"] is None
+
+
+def test_a_registered_wallet_confirms_a_bond_only_while_it_covers_every_posting(tmp_path):
+    chain = Chain()
+    for tag, stamp, change in (("post1", at(5), -25 * SOL), ("back1", at(20), 25 * SOL),
+                               ("post2", at(3, month=11), -25 * SOL)):
+        chain.add(bond_tx(signature(tag), stamp, change))
+    bonds.capture_bonds(tmp_path, PROFILE, HISTORY, call=chain)
+    save_wallet(tmp_path, VOTE, dict(address=WALLET, label="Synthetic", ownership_declaration="Synthetic",
+                                     start_date="2026-10-01", end_date="2026-10-25"))
+    assert bonds.bonds(tmp_path, VOTE)[0]["status"] == "unconfirmed"   # the November posting isn't covered
+    save_wallet(tmp_path, VOTE, dict(address=WALLET, label="Synthetic", ownership_declaration="Synthetic",
+                                     start_date="2026-10-01"))
+    assert bonds.bonds(tmp_path, VOTE)[0]["status"] == "confirmed"
+
+
+def test_a_refund_in_jphaselst_that_pays_token_account_rent_is_a_refund():
+    # Dissolving returns the tokens and opens the wallet's token account: the wallet pays its rent in SOL.
+    tx = token_tx(signature("back"), at(10, month=11), -2_039_280 - 5000, 21_770_000_000)
+    [event] = phase_bonds.bond_events(tx, BOND, WALLET)
+    assert (event["kind"], event["lamports"], event["tokens"]) == ("returned", 0, 21_770_000_000)
+
+
+def test_the_receipt_pins_the_rate_each_token_amount_used(tmp_path, monkeypatch):
+    token_bond(tmp_path, pool_bytes(1_100 * SOL, 1_000 * SOL, 900))
+    first = bonds.receipt(tmp_path, VOTE)
+    state = bonds._load(tmp_path, VOTE)
+    state["rates"]["points"]["0"] = "1.05"   # a later fetch finds the rate for the bond's own epoch
+    bonds._store(tmp_path, VOTE, state)
+    assert bonds.receipt(tmp_path, VOTE) != first
+
+
+def test_a_token_amount_valued_at_a_rate_from_another_epoch_is_labelled_and_not_yet_checked(tmp_path):
+    from validator_ledger.practical_bond_pages import bond_list
+    result, bond = token_bond(tmp_path, pool_bytes(1_100 * SOL, 1_000 * SOL, 900))
+    assert "rate estimated" in bond_list([bond])
+    # The reserve scan ran out with nothing nearer, so the estimate is final: the check is complete.
+    assert result == dict(found=1, unchecked=False)
+    state = bonds._load(tmp_path, VOTE)
+    state["rates"]["scan"] = {}   # the scan still has history left to read
+    bonds._store(tmp_path, VOTE, state)
+    chain = Chain()
+    chain.pool, chain.fail = pool_bytes(1_100 * SOL, 1_000 * SOL, 900), None
+    chain.add(token_tx(signature("post"), at(5), -3_600_000, -21_770_000_000))
+    chain.signatures[phase_bonds.JPHASE["reserve"]] = [dict(signature=signature("w"), slot=900 * 432_000, err=None,
+                                                             blockTime=at(1))]
+    chain.transactions[signature("w")] = dict(meta=dict(err="x"))
+    assert bonds.capture_bonds(tmp_path, PROFILE, HISTORY, call=chain)["unchecked"] is True

@@ -46,9 +46,17 @@ def touched(bond, period):
 
 
 def still_held(bond, last):
-    """Posted by the end of the period and not refunded to its wallet by then."""
-    held = {e["kind"] for e in bond["events"] if _month(e["at"]) <= last and not e["elsewhere"]}
-    return "posted" in held and "returned" not in held
+    """Its latest round by the end of month ``last`` was posted and not refunded to its wallet."""
+    kinds = [e["kind"] for e in bond["events"]
+             if not e["elsewhere"] and e["kind"] in ("posted", "returned") and _month(e["at"]) <= last]
+    return bool(kinds) and kinds[-1] == "posted"
+
+
+def latest_posting(bond, last=None):
+    """The posting of the bond's latest round by the end of month ``last``, else its first; None without one."""
+    posted = [e for e in bond["events"] if e["kind"] == "posted"]
+    shown = [e for e in posted if last is None or _month(e["at"]) <= last]
+    return (shown or posted or [None])[-1 if shown else 0]
 
 
 def month_notes(found, period):
@@ -64,6 +72,16 @@ def month_notes(found, period):
             if note and month in period and note not in notes.setdefault(month, []):
                 notes[month].append(note)
     return notes
+
+
+def _amount(event):
+    """A posting's SOL value, with the jphaseLST it was paid in."""
+    if event["lamports"] is None:
+        return "Amount unknown"
+    estimated = ", rate estimated" if event.get("rate_basis") not in (None, "exact") else ""
+    paid = (f" (paid as {Decimal(event['tokens']) / 10**9:,.2f} jphaseLST{estimated})"
+            if event.get("tokens", 0) > 0 else " (rate estimated)" if estimated else "")
+    return f"{Decimal(event['lamports']) / 10**9:,.2f} SOL{paid}"
 
 
 def _paid_elsewhere(bond, period=None):
@@ -84,17 +102,15 @@ NOT_MINE = ("not-mine", "Not mine", ' class="secondary-action"')
 
 def bond_notice(bond, period):
     """The question for one found bond, or nothing when it has no posting or never reaches the period."""
-    posted = [e for e in bond["events"] if e["kind"] == "posted"]
-    if not posted:
+    shown = latest_posting(bond, period[-1])
+    if shown is None:
         return ""
-    first, start, changed = posted[0], period[0], touched(bond, period)
-    before = _month(first["at"]) < start and not any(e["kind"] == "returned" and _month(e["at"]) < start
-                                                    for e in bond["events"])
+    prior = [e["kind"] for e in bond["events"] if e["kind"] in ("posted", "returned") and _month(e["at"]) < period[0]]
+    changed, before = touched(bond, period), bool(prior) and prior[-1] == "posted"
     if not changed and not before:
         return ""
-    sol = Decimal(first["lamports"]) / 10**9
-    lines = [f"Phase bond found: {sol:,.2f} SOL from wallet {short_vote(bond['wallet'])}, "
-             f"posted {_day(first['at'])}. Count it as a refundable deposit?"]
+    lines = [f"Phase bond found: {_amount(shown)} from wallet {short_vote(bond['wallet'])}, "
+             f"posted {_day(shown['at'])}. Count it as a refundable deposit?"]
     if _paid_elsewhere(bond):
         lines.append("Its refund was paid to another wallet; enter it by hand if it was yours.")
     if before and not changed:
@@ -106,13 +122,13 @@ def bond_notice(bond, period):
 def bond_list(found):
     """Every found bond with its status and a button for the opposite choice, folded away."""
     def row(bond):
-        posted = next((e for e in bond["events"] if e["kind"] == "posted"), None)
+        posted = latest_posting(bond)
         status = STATUS[bond["status"]]
         if bond["status"] == "confirmed" and bond["choice"] is None:
             status = "Counted: wallet registered as yours"
         choices = {"confirmed": (NOT_MINE,), "rejected": (MINE,)}.get(bond["status"], (MINE, NOT_MINE))
         return [esc(short_vote(bond["wallet"])), esc(_day(posted["at"])) if posted else "Posting not found",
-                esc(f"{Decimal(posted['lamports']) / 10**9:,.2f} SOL") if posted else "—", esc(status),
+                esc(_amount(posted)) if posted else "—", esc(status),
                 _choice(bond, choices)]
     summary = f"Phase bonds · {len(found)} found"
     return (f'<details class="bond-list" id="phase-bond-list"><summary>{esc(summary)}</summary>'

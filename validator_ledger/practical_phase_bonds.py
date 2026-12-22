@@ -15,9 +15,11 @@ from .amounts import require
 from .claims import public_key
 from .dashboard_profile import save_json
 from .evidence import checked_blob, child
-from .phase_bonds import PROGRAM, bond_events, bond_filters, classify, decode_bond
+from .phase_bonds import JPHASE, PROGRAM, bond_events, bond_filters, classify, decode_bond
 from .practical_directed_history import PARSE_ERRORS, RPC_ERRORS, _block_date, _rpc, _signature
+from .practical_lst import SLOTS, rate_points
 from .practical_stake import wallets
+from .stake_pools import EXTENDED, rate_at, rate_basis
 
 PAGE_SIZE = 1000
 BOND_PAGES = 2      # signature pages per bond per fetch
@@ -28,6 +30,7 @@ UNIT = Decimal(10**9)
 _STATE, _CHOICES, _CHECK = "phase-bonds.json", "choices.json", "check.json"
 NOT_READ = "The chain couldn’t be read"
 INCOMPLETE = "Some bond transactions are still to be read"
+RATES_PENDING = "Some jphaseLST rates are still to be read"
 
 
 def _now():
@@ -159,6 +162,22 @@ def _read(raw, archive, bond, call):
         del pending[signature]
 
 
+def _token_epochs(state):
+    return sorted({e["slot"] // SLOTS for bond in state["bonds"].values() for e in bond["events"] if e.get("tokens")})
+
+
+def _capture_rates(raw, archive, state, call):
+    """SOL per jphaseLST for the epochs of token-paid events: the pool's rate today and earlier WithdrawSol points.
+    Raises the chain errors; what was saved before stays."""
+    epochs = _token_epochs(state)
+    if not epochs:
+        return
+    rates = state.setdefault("rates", dict(points={}, scan={}))
+    known = {int(e) for e in rates["points"]}
+    found = rate_points(raw, archive, JPHASE, epochs, call=call, known=known, scan=rates["scan"])
+    rates["points"].update({str(epoch): str(rate) for epoch, rate in found})
+
+
 def capture_bonds(root, profile, history, *, call=_rpc):
     """Find the bonds backing the validator's identities and read each bond's transactions.
 
@@ -192,6 +211,15 @@ def capture_bonds(root, profile, history, *, call=_rpc):
             bond["checked_utc"] = started
         if not (complete and not bond["pending"]) or bond["unreadable"]:
             unchecked = True
+    try:
+        _capture_rates(raw, archive, state, call)
+    except RPC_ERRORS:   # token-paid amounts stay unknown until the pool can be read
+        unchecked, problem = True, NOT_READ
+    if _token_epochs(state) and not state.get("rates", {}).get("points"):
+        unchecked, problem = True, problem or NOT_READ
+    elif _token_epochs(state) and not state["rates"]["scan"].get("ended") and any(
+            rate_basis(_points(state), epoch) == EXTENDED for epoch in _token_epochs(state)):
+        unchecked, problem = True, problem or RATES_PENDING   # an older rate may still be found
     state["sources"] += archive
     state["checked_utc"] = None if unchecked else started
     _store(root, vote, state)
@@ -224,16 +252,33 @@ def _owned(registry, wallet, stamp):
                and (not w.get("end_date") or day < w["end_date"]) for w in registry)
 
 
+def _points(state):
+    return [(int(e), Decimal(r)) for e, r in state.get("rates", {}).get("points", {}).items()]
+
+
+def _valued(event, points):
+    """The event with ``lamports`` as its whole SOL value: the SOL part plus its jphaseLST at the pool's rate for
+    its epoch (``rate_basis`` says how that rate was found). None when tokens moved and no rate is known."""
+    tokens = event.get("tokens") or 0
+    if not tokens:
+        return dict(event, sol_lamports=event["lamports"], tokens=0)
+    epoch, rate = event["slot"] // SLOTS, rate_at(points, event["slot"] // SLOTS)
+    value = None if rate is None else event["lamports"] + int((tokens * rate).to_integral_value())
+    return dict(event, sol_lamports=event["lamports"], lamports=value, rate_basis=rate_basis(points, epoch))
+
+
 def bonds(root, vote):
     """Saved bonds with their events and status: confirmed, rejected or unconfirmed."""
     choices, registry = _choices(root, vote), wallets(root, vote)
-    rows = []
-    for bond in sorted(_load(root, vote).get("bonds", {}).values(), key=lambda b: b["account"]):
-        events = classify(bond["events"])
+    state, rows = _load(root, vote), []
+    points = _points(state)
+    for bond in sorted(state.get("bonds", {}).values(), key=lambda b: b["account"]):
+        events = [_valued(e, points) for e in classify(bond["events"])]
         posted = [e["at"] for e in events if e["kind"] == "posted"]
         choice = choices.get(bond["account"])
         status = ("confirmed" if choice is True else "rejected" if choice is False
-                  else "confirmed" if posted and _owned(registry, bond["wallet"], posted[0]) else "unconfirmed")
+                  else "confirmed" if posted and all(_owned(registry, bond["wallet"], p) for p in posted)
+                  else "unconfirmed")
         rows.append(dict(account=bond["account"], wallet=bond["wallet"], identity=bond["identity"],
                          tokens=bond["tokens"], events=events, status=status, choice=choice,
                          checked_utc=bond["checked_utc"],
@@ -266,7 +311,8 @@ def _usd(lamports, price):
 def bond_usd_by_month(root, profile, hourly):
     """Confirmed bonds' USD per month in the period: postings positive, refunds negative, None when unpriced.
 
-    A refund up to the posted amount is valued at the posting's price, first posted first; any excess at its own."""
+    A refund up to its round's posted amount is valued at that posting's price; any excess at its own. A new
+    posting starts a new round: what the last round didn't get back stays spent."""
     period, result, price_at = set(months(profile["start_month"], profile["end_month"])), {}, _prices(root, hourly)
     for bond in bonds(root, profile["vote"]):
         if bond["status"] != "confirmed":
@@ -276,11 +322,14 @@ def bond_usd_by_month(root, profile, hourly):
             if event["elsewhere"]:
                 continue
             price, left = price_at(event["at"]), event["lamports"]
-            if event["kind"] == "unrecognised":   # never counted: its month is unknown
+            if event["kind"] == "posted":   # a new round: the last one's leftover stays spent
+                lots = [[left, price]]
+            if event["kind"] == "unrecognised" or left is None:   # never counted, or unvalued: its month is unknown
                 usd = None
             elif event["kind"] == "posted":
-                lots.append([left, price])
                 usd = _usd(left, price)
+            elif lots and lots[0][0] is None:   # its round's posting has no value, so neither has the refund
+                usd, lots = None, []
             else:
                 usd = Decimal(0)
                 while left and lots:
@@ -315,7 +364,7 @@ def bond_lamports_by_month(root, profile):
             month = _block_date(event["at"]).strftime("%Y-%m")
             if event["elsewhere"] or month not in period:
                 continue
-            amount = None if event["kind"] == "unrecognised" else \
+            amount = None if event["kind"] == "unrecognised" or event["lamports"] is None else \
                 event["lamports"] if event["kind"] == "posted" else -event["lamports"]
             so_far = result.get(month, 0)
             result[month] = None if amount is None or so_far is None else so_far + amount
@@ -335,8 +384,11 @@ def receipt(root, vote):
         state, choices = _load(root, vote), _choices(root, vote)
     except DamagedSave as exc:
         return dict(damaged=str(exc))
-    def pinned(bond):
-        return dict(account=bond["account"], wallet=bond["wallet"], identity=bond["identity"],
+    points = _points(state)
+    def pinned(bond):   # each token amount with the rate it was valued at and how that rate was found
+        rates = [[e["signature"], str(rate_at(points, e["slot"] // SLOTS)), rate_basis(points, e["slot"] // SLOTS)]
+                 for e in sorted(bond["events"], key=lambda e: e["signature"]) if e.get("tokens")]
+        return dict(account=bond["account"], wallet=bond["wallet"], identity=bond["identity"], rates=rates,
                     events=sorted(bond["events"], key=lambda e: (e["at"], e["signature"])),
                     pending=sorted(bond["pending"]), unreadable=sorted(bond["unreadable"]))
     return dict(choices=choices, bonds=[pinned(b) for b in sorted(state["bonds"].values(), key=lambda b: b["account"])])
