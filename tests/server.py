@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 from html.parser import HTMLParser
 from http.client import HTTPConnection
+import socket
 from threading import Thread
 from urllib.parse import urlencode
 
@@ -29,6 +30,22 @@ class Forms(HTMLParser):
             self.current = None
 
 
+def connected(port):
+    """A connection to the test server. A local firewall can stall one in a thousand; nothing is sent yet, so try again."""
+    for wait in (.5, .5, 1, 1, 1, 2, 2, 4):
+        try:
+            sock = socket.create_connection(("127.0.0.1", port), timeout=wait)
+            break
+        except TimeoutError:
+            continue
+        except socket.timeout:      # a separate class before Python 3.10
+            continue
+    else:
+        sock = socket.create_connection(("127.0.0.1", port), timeout=30)
+    sock.settimeout(30)
+    return sock
+
+
 class Browser:
     def __init__(self, server):
         self.server = server
@@ -37,6 +54,7 @@ class Browser:
     def request(self, method, path, body=None, headers=None):
         conn = HTTPConnection("127.0.0.1", self.server.server_port, timeout=30)
         try:
+            conn.sock = connected(self.server.server_port)
             headers = dict(headers or {})
             if self.authorization:
                 headers.setdefault("Authorization", self.authorization)
@@ -76,7 +94,7 @@ def local_server(home, *, require_login=True):
     app = Dashboard(home)
     with Server(("127.0.0.1", 0), Handler, require_login=require_login) as server:
         server.app = app
-        thread = Thread(target=server.serve_forever)
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})      # shutdown waits one poll
         thread.start()
         try:
             yield Browser(server)
