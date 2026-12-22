@@ -460,3 +460,30 @@ def test_this_computer_is_not_a_public_host(real_requests):
     assert {address.split("%")[0] for address in info._addresses("localhost")} <= {"127.0.0.1", "::1"}
     assert info._public("localhost") is False
     assert info._public("") is False
+
+
+SYSTEM = "11111111111111111111111111111111"
+VOTE_PROGRAM = "Vote111111111111111111111111111111111111111"
+VOTE_ACCOUNT = {"owner": VOTE_PROGRAM, "data": {"parsed": {"info": {"nodePubkey": IDENTITY}}}}
+UNREACHABLE = ValueError("Solana RPC could not be reached.")
+
+
+@pytest.mark.parametrize("account, records, state, name, name_read", [
+    (VOTE_ACCOUNT, [record()], "vote", "Example validator", True),
+    (VOTE_ACCOUNT, [], "vote", None, True),
+    (VOTE_ACCOUNT, UNREACHABLE, "vote", None, False),
+    ({"owner": SYSTEM, "data": ["", "base64"]}, AssertionError("not asked"), "other", None, False),
+    (None, AssertionError("not asked"), "missing", None, False),
+    (UNREACHABLE, AssertionError("not asked"), "unreachable", None, False),
+    ({"owner": VOTE_PROGRAM, "data": ["AAAA", "base64"]}, AssertionError("not asked"), "unreachable", None, False),
+])
+def test_check_tells_a_vote_account_from_everything_else(monkeypatch, account, records, state, name, name_read):
+    def rpc(method, params):
+        result = account if method == "getAccountInfo" else records
+        if isinstance(result, Exception):
+            raise result
+        return ({"value": account} if method == "getAccountInfo" else records), b"{}", {}
+
+    monkeypatch.setattr(info, "_rpc", rpc)
+    assert info.check(VOTE) == dict(state=state, name=name, name_read=name_read,
+                                    identity=IDENTITY if state == "vote" else None)
