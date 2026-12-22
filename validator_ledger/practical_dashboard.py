@@ -399,14 +399,16 @@ def wallet_editor(registry, query):
     registry_table = table(["Wallet", "Label", "From", "Until"], (
         ['<a href="/stake?view=wallets&amp;wallet=' + esc(w["address"]) + '#wallets">' + esc(w["address"]) + '</a>', esc(w["label"]), esc(w["start_date"]), esc(w["end_date"])]
         for w in registry)) if registry else '<p>No wallets registered.</p>'
+    hints = {"ownership_declaration": "declaration-hint", "start_date": "owned-from-hint"}
     registry_form = form("p-wallet", grid(*(field(title, key, current.get(key), "date" if key.endswith("_date") else "text",
-                         key in {"address", "label", "ownership_declaration"}) for title, key in wallet_fields)) + button("Save wallet"))
+                         key in {"address", "label", "ownership_declaration"}, described_by=hints.get(key)) for title, key in wallet_fields))
+        + '<p class="hint" id="declaration-hint">How you know this wallet is yours, for example “my staking wallet”.</p>'
+          '<p class="hint" id="owned-from-hint">Stake isn’t counted without an Owned from date.</p>' + button("Save wallet"))
     return (registry_table + '<p>Saving a new wallet checks staking providers and Kamino using its public address.</p>'
             + registry_form)
 
 
 def loading(section, root, profile, *, query=None, compact=False):
-    from .practical_setup import steps
     task = profile["job"]
     title = {"stake": "Fetching historical delegation", "capital": "Fetching Kamino positions", "wallets": "Checking wallets",
              "verification": "Verifying epoch commissions",
@@ -431,9 +433,8 @@ def loading(section, root, profile, *, query=None, compact=False):
     if compact:
         return progress
     # Reached only before the first statement exists: later fetches leave the pages in place.
-    if profile.get("setup_pending"):
-        progress = steps(2) + progress
-    return progress + '<p class="retrieval-note">Your first statement will appear when the fetch finishes.</p>'
+    from .practical_setup_steps import continue_link
+    return progress + continue_link(profile) + '<p class="retrieval-note">Your first statement will appear when the fetch finishes.</p>'
 
 
 def render(section, root, profile, query, *, entered=None, error=""):
@@ -443,6 +444,11 @@ def render(section, root, profile, query, *, entered=None, error=""):
     notice = ""
     # The same failure as data, for Overview's needs-attention list: (message, link text, address).
     failure = None
+    if section == "overview" and not profile.get("revenue_digest"):
+        from .practical_setup_steps import failure_panel
+        ways_on = failure_panel(profile)
+        if ways_on:
+            return ways_on
     if job_status.get("state") in {"Failed", "Interrupted"}:
         latest = last_completed_utc_month()
         if job_status.get("kind") == "revenue" and profile["end_month"] > latest:

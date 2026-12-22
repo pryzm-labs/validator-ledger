@@ -633,7 +633,7 @@ def fetch_example(tmp_path, monkeypatch, marinade_read, *, pool=True, public=Fal
 
     monkeypatch.setattr(practical_capital_dashboard, "capture_personal_sources", recorded)
     with local_server(tmp_path / "home") as web:
-        web.post("/setup", "practical-create", dict(name="Synthetic LST example", directory=str(root), vote=VOTE,
+        web.add_validator(dict(name="Synthetic LST example", directory=str(root), vote=VOTE,
                  start_month=MONTH, end_month=MONTH))
         finish_job(web, root)
         if pool:

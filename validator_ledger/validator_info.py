@@ -20,6 +20,7 @@ from .evidence import check_text, child
 
 RPC = "https://api.mainnet-beta.solana.com"
 CONFIG = "Config1111111111111111111111111111111111111"
+VOTE_PROGRAM = "Vote111111111111111111111111111111111111111"
 INFO_KEY = "Va1idator1nfo111111111111111111111111111111"
 USER_AGENT = "ValidatorLedger/0.1 (validator name and icon)"
 LIMIT = 2_000_000
@@ -95,9 +96,13 @@ def _signed_by(entry, identity):
         return False
 
 
+NOT_PUBLISHED = "This validator has not published its name or icon."
+
+
 def lookup(vote):
-    """The vote account's current identity and that identity's validator-info record."""
-    found = dict(identity=None, name=None, website=None, details=None, icon_url=None,
+    """The vote account's current identity and that identity's validator-info record.
+    account says what the address is: "vote", "other", "missing", or None when that could not be read."""
+    found = dict(account=None, identity=None, name=None, website=None, details=None, icon_url=None,
                  problem=None, failed=False, responses=[])
 
     def call(name, method, params):
@@ -107,8 +112,14 @@ def lookup(vote):
 
     try:
         account = call("vote-account.json", "getAccountInfo", [vote, {"encoding": "jsonParsed", "commitment": "finalized"}])
-        identity = public_key(account["value"]["data"]["parsed"]["info"]["nodePubkey"])
-        found["identity"] = identity
+        value = account["value"]
+        if value is None:
+            found["account"] = "missing"
+        elif value.get("owner", VOTE_PROGRAM) != VOTE_PROGRAM:
+            found["account"] = "other"
+            raise TypeError
+        identity = public_key(value["data"]["parsed"]["info"]["nodePubkey"])
+        found.update(account="vote", identity=identity)
         records = call("validator-info.json", "getProgramAccounts", [CONFIG, {
             "encoding": "jsonParsed", "commitment": "finalized",
             "filters": [{"memcmp": {"offset": 1, "bytes": INFO_KEY}}, {"memcmp": {"offset": 34, "bytes": identity}}]}])
@@ -117,11 +128,11 @@ def lookup(vote):
     except ValueError as exc:
         message = str(exc) if str(exc).startswith("Solana RPC") else "Solana RPC returned an unexpected answer."
         return dict(found, problem=message, failed=True)
-    except (KeyError, TypeError):
+    except (KeyError, TypeError, AttributeError):
         return dict(found, problem="Solana RPC returned an unexpected answer.", failed=True)
     signed = [entry for entry in records if _signed_by(entry, identity)]
     if not signed:
-        return dict(found, problem="This validator has not published its name or icon.")
+        return dict(found, problem=NOT_PUBLISHED)
     if len(signed) > 1:
         return dict(found, problem="More than one validator info record names this identity, so none is shown.")
     config = signed[0]["account"]["data"]["parsed"]["info"]["configData"]
@@ -131,6 +142,14 @@ def lookup(vote):
     if shown != published:
         found["problem"] = "Some published text looks like a password or key, so it is not shown."
     return dict(found, **shown)
+
+
+def check(vote):
+    """What an address is, before a validator is added: "vote", "other", "missing" or "unreachable".
+    name_read is False when the published name could not be read, which is not the same as having none."""
+    found = lookup(vote)
+    return dict(state=found["account"] or "unreachable", name=_shown(found["name"]), identity=found["identity"],
+                name_read=not found["failed"] and found["problem"] in (None, NOT_PUBLISHED))
 
 
 def _addresses(host):

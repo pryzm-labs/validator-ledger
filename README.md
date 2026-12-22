@@ -41,7 +41,7 @@ uv run --locked validator-ledger-dashboard
 
 Then open <http://127.0.0.1:8765>.
 
-The dashboard creates a new password each time it starts. Sign in as `ledger` with the password in `dashboard-access.txt` in the dashboard's data folder. By default that is `~/Library/Application Support/Validator Ledger/practical-dashboard` on macOS, `~/.local/share/validator-ledger/practical-dashboard` on Linux (or under `$XDG_DATA_HOME` when it is set) and `%LOCALAPPDATA%\Validator Ledger\practical-dashboard` on Windows.
+The dashboard creates a new password each time it starts. The terminal prints the address to open and the full path of `dashboard-access.txt`, which holds the password. Sign in as `ledger`. By default the file is in `~/Library/Application Support/Validator Ledger/practical-dashboard` on macOS, `~/.local/share/validator-ledger/practical-dashboard` on Linux (or under `$XDG_DATA_HOME` when it is set) and `%LOCALAPPDATA%\Validator Ledger\practical-dashboard` on Windows.
 
 | Option | What it does |
 |---|---|
@@ -84,14 +84,20 @@ If a key is removed or broken while the dashboard is running, every fetch is ref
 
 ## Using the dashboard
 
-1. **Add a validator.** Enter a vote account, the first and last completed months, and optionally a name and a data folder. **Fetch history** finds the epochs in the period and saves the original source responses. The dashboard shows each step as it runs. You can add more validators later and switch between them from the sidebar. **Remove from list** never deletes data.
+1. **Add a validator.** Setup has four steps:
+   - **Validator.** Enter a vote account and choose last month, the last 12 months or your own months. **Check validator** looks the address up and shows the validator's published name before anything is saved. **Fetch history** then finds the epochs in the period and saves the original source responses.
+   - **Costs and time**, while the history is fetched.
+   - **Your stake (optional).** Paste up to 50 wallet addresses that share an ownership date.
+   - **First result.** Revenue and profit for the period, and what is still missing.
+
+   Every step after the first can be skipped, and setup resumes where you left it. If the first fetch stops, you can try again, or change the validator or the period. You can add more validators later and switch between them from the sidebar. **Remove from list** never deletes data.
 2. **Monthly ledger.** Under **Recurring costs and time**, enter what is the same most months: mainnet and testnet servers, RPC and software, other costs, the management fee (a percentage of gross revenue or a fixed amount) and your weekly or monthly hours with their rate. Open a month to change it:
    - a blank field uses the recurring value;
    - `0` confirms there was no expense;
    - a management invoice replaces the recurring fee.
 
    Each month shows whether it is complete, and what is missing if it isn't. The page leads with the results: the **Months** table, then **Earned revenue** in SOL by source. The expense breakdown, break-even workload and Phase bonds fold away below. Recurring costs sit above the months while a month still has nothing entered, and at the end of the page once every month is covered.
-3. **Your stake.** Register your public wallets and their ownership dates under **Wallets**, and add any liquid staking token whose pool stakes only with your validator. **Summary** shows what your stake accounts for over the period, **By epoch** shows the detail behind each estimate, and **Kamino** covers lending positions. To see Overview and Monthly ledger results without your stake and matching, tick the setting under **Scenarios**.
+3. **Your stake.** Register your public wallets and their ownership dates under **Wallets**. Stake isn't counted for a wallet without an **Owned from** date. You can also add any liquid staking token whose pool stakes only with your validator. **Summary** shows what your stake accounts for over the period, **By epoch** shows the detail behind each estimate, and **Kamino** covers lending positions. To see Overview and Monthly ledger results without your stake and matching, tick the setting under **Scenarios**.
 4. **Overview.** **Needs attention** lists what is still missing, with a link to where you fix it. The period cards and the monthly chart show net revenue, operating surplus and profit after your time.
 5. **Reports & evidence.** Download monthly and annual CSV files, a printable statement and the evidence behind them. **Source comparisons** shows where sources agree and differ. **Market prices** shows price coverage.
 6. **Settings.** Change the reporting period, fetch new data or check for corrections, and choose a light, dark or system appearance.

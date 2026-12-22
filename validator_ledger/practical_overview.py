@@ -314,8 +314,11 @@ def attention_items(root, profile, recorded, *, failure=None):
             items.append(("Note", "1 wallet\u2019s history check has not finished." if pending == 1
                           else f"{pending} wallets\u2019 history checks have not finished.", "Fetch new data",
                           "/settings#retrieval"))
-    if profile.get("setup_pending"):
-        items.append(("Note", "Add your wallets to see what your own stake earns (optional).", "Add wallets", SETUP_ADDRESS))
+    if profile.get("setup"):
+        from .practical_setup_steps import address, first_open
+        items.append(("Note", "Finish setting up", "Continue", address(first_open(profile))))
+    elif profile.get("setup_pending"):
+        items.append(("Note", WALLETS_NOTE, "Add wallets", SETUP_ADDRESS))
     return items
 
 
@@ -327,11 +330,13 @@ def attention(items, *, dismiss=""):
     rows = "".join(
         f'<li><span class="attention-kind attention-{kind.lower()}">{kind}</span><span class="attention-text">'
         f'{esc(sentence)}</span><a href="{esc(address)}">{esc(link)}</a>'
-        + (dismiss if kind == "Note" and address == SETUP_ADDRESS and link == "Add wallets" else "") + "</li>"
+        + (dismiss if kind == "Note" and link in SETUP_LINKS else "") + "</li>"
         for kind, sentence, link, address in items)
     count = f' <span class="count">{actions}</span>' if actions else ""
     return (f'<section class="panel attention" id="needs-attention"><h2>Needs attention{count}</h2>'
             f'<ul class="attention-list">{rows}</ul></section>')
 
 
+WALLETS_NOTE = "Add your wallets to see what your own stake earns (optional)."
 SETUP_ADDRESS = "/stake?view=wallets"
+SETUP_LINKS = {"Continue", "Add wallets"}        # the two setup notes, which can be dismissed

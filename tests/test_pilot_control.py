@@ -53,7 +53,7 @@ def build(web, root, monkeypatch):
     monkeypatch.setattr(practical_sfdp, "read_capture", capture)
     with patch.object(practical_revenue, "capture_history", return_value=[]), \
             patch.object(practical_revenue, "source_data", sources):
-        web.post("/setup", "practical-create", dict(name="Synthetic pilot control", directory=str(root),
+        web.add_validator(dict(name="Synthetic pilot control", directory=str(root),
                  vote=VOTES["public-kurash"], start_month="2024-12", end_month="2025-02"))
         finish_job(web, root)
     for month, (mainnet, testnet, rpc, other, invoice, hours, basis) in MONTHS.items():

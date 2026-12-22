@@ -39,7 +39,7 @@ FONTS = {f"/fonts/{name}.woff2": base64.b64decode(Path(__file__).with_name("font
          for name in FONT_FILES}
 from .evidence import check_text, child, private_root
 
-SETUP_ACTIONS = {"practical-create", "practical-demo", "open"}
+SETUP_ACTIONS = {"practical-check", "practical-create", "practical-demo", "open"}
 # A rejected Monthly ledger save returns to its form with what was typed.
 
 LIMIT = 24 * 1024 * 1024
@@ -205,6 +205,12 @@ class Handler(BaseHTTPRequestHandler):
                                 if part and unquote_plus(part.partition("=")[0]) != "view")
                 location = "/stake?view=scenarios" + ("&" + kept if kept else "")
                 return self.reply(303, headers=[("Location", location)])
+            if url.path in {"/", "/setup"}:
+                from .practical_setup_steps import redirect
+                with app.lock:
+                    location = redirect(url.path, query, app.profile())
+                if location:
+                    return self.reply(303, headers=[("Location", location)])
             page = app.render(url.path.lstrip("/") or "overview", query)
             check_text(unescape(page).encode())
             scripts = page_scripts(page)
@@ -237,7 +243,7 @@ class Handler(BaseHTTPRequestHandler):
             if action in SETUP_ACTIONS and not practical_only:
                 section, query = "setup", {}
                 entered = ({"existing": fields.get("directory", "")} if action == "open" else
-                           {key: fields[key] for key in ("name", "vote", "start_month", "end_month", "directory")
+                           {key: fields[key] for key in ("name", "vote", "period", "start_month", "end_month", "directory", "replaces")
                             if key in fields})
             else:
                 with app.lock:
@@ -341,7 +347,7 @@ def serve(home, port, *, require_login=True):
             with Server(("127.0.0.1", port), Handler, require_login=require_login) as server:
                 server.app = app
                 access = owner_password(app.home, server.password) if require_login else nullcontext()
-                message = ("Sign in as ledger. Read dashboard-access.txt in your dashboard home."
+                message = (f"Sign in as ledger with the password in {app.home / 'dashboard-access.txt'}."
                            if require_login else "Login disabled. Access is available on this computer.")
                 with access:
                     print(f"{message} Open http://127.0.0.1:{server.server_port}", flush=True)

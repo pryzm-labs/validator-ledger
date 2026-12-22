@@ -107,6 +107,7 @@ class Dashboard:
         self.token = secrets.token_urlsafe(32)
         self.worker = None
         self.retrieval_progress = None
+        self.setup_draft = None        # step 1 of setup, checked but not saved
         try:
             target = Path(json.loads(self.pointer.read_text(encoding="utf-8"))["directory"])
         except (OSError, ValueError, KeyError, TypeError):
@@ -121,8 +122,8 @@ class Dashboard:
                 self.root = None      # the folder is listed with its reason; only the home or the port stops startup
 
     def close(self):
-        if self.worker and self.worker.is_alive():
-            self.worker.join()
+        while self.worker and self.worker.is_alive():
+            self.worker.join()      # a fetch can start one more job as it ends: the check of wallets added meanwhile
         if self.guard:
             self.guard.__exit__(None, None, None)
             self.guard = None
@@ -155,6 +156,10 @@ class Dashboard:
             if self.guard:
                 self.guard.__exit__(None, None, None)
             self.root, self.guard = root, guard
+            if p.get("setup_wallets"):
+                from .practical_jobs import settle_waiting_wallets
+                settle_waiting_wallets(self, root, check=False)
+                p = read_profile(root)
         return p
 
     def profile(self):
@@ -191,38 +196,52 @@ class Dashboard:
             busy = (running and task.get("kind") != "wallets" and not task.get("revenue_ready")
                     and not p.get("revenue_digest"))
             form_waiting.set(practical_forms.BUSY_ACTIONS if running else None)
-            if busy:
+
+            def with_rejection(draw):
+                """A rejected save is shown again inside the form it came from, with what was typed."""
+                nonlocal error
+                rejected = (dict(action=entered.get("action"), fields=entered, message=error, field=field)
+                            if entered is not None and error else None)
+                marker = form_rejected.set(rejected)
+                try:
+                    shown = draw()
+                finally:
+                    form_rejected.reset(marker)
+                if rejected:
+                    shown = reveal(shown)
+                    if rejected.get("placed"):
+                        error = ""
+                return shown
+
+            from .practical_setup_steps import LABELS, page as setup_page, shown_step
+            step = shown_step(p, query) if section == "setup" else ""
+            if step:
+                # Setup carries on beside the first fetch, so its pages never wait behind the progress screen.
+                body = with_rejection(lambda: setup_page(step, self.root, p, query))
+            elif busy:
                 from .practical_dashboard import loading
                 body = loading(section, self.root, p, query=query)
             elif section == "validators":
                 body = validators_page(entries(self.home, self.root, probe_lock=True),
                                        busy=running, forget_id=query.get("forget", ""))
             elif section == "setup":
-                from .practical_setup import onboarding
+                from .practical_setup import onboarding, replacement
                 listed = read_list(self.home)
-                body = onboarding(self.home, entered, first_run=not listed, busy=running)
+                body = onboarding(self.home, entered, first_run=not listed, busy=running,
+                                  step=query.get("step", ""), draft=self.setup_draft,
+                                  unfinished=replacement(self.home, self.root, p))
                 if listed and not p:
                     body = ('<div class="page-destinations">' + page_destination("/validators", "All validators")
                             + '</div>' + body)
             else:
                 from .practical_dashboard import render
-                # A rejected save is shown again inside the form it came from, with what was typed.
-                rejected = (dict(action=entered.get("action"), fields=entered, message=error, field=field)
-                            if entered is not None and error else None)
-                marker = form_rejected.set(rejected)
-                try:
-                    if section == "monthly" and entered is not None:
-                        body = render(section, self.root, p, query, entered=entered, error=error)
-                        error = ""
-                    else:
-                        body = render(section, self.root, p, query)
-                finally:
-                    form_rejected.reset(marker)
-                if rejected:
-                    body = reveal(body)
-                    if rejected.get("placed"):
-                        error = ""
-            page_title = ""
+                if section == "monthly" and entered is not None:
+                    typed = error
+                    body = with_rejection(lambda: render(section, self.root, p, query, entered=entered, error=typed))
+                    error = ""
+                else:
+                    body = with_rejection(lambda: render(section, self.root, p, query))
+            page_title = LABELS[step] if step else ""
             parent_page = None
             if section == "stake" and p:
                 from .practical_stake_tabs import navigation
@@ -270,8 +289,31 @@ class Dashboard:
                 raise InputError("Open a validator before downloading records.")
             return download(self.root, p, query)
 
+    @staticmethod
+    def require_current(p, fields, running):
+        """For saves outside the open validator's own forms: the page is up to date and no fetch is running."""
+        if fields.get("revision") != (p["revision"] if p else ""):
+            raise InputError("This form is out of date. Reload the page before saving.")
+        if running:
+            raise InputError("A fetch is running. Open Overview to follow its progress.")
+
+    def check_validator(self, fields):
+        """Look the address up before anything is created. The lookup can take a while, so the lock is released for it."""
+        from .practical_setup import prepare_check, refuse_other_replacement
+        from .validator_info import check
+        with self.lock:
+            p = self.profile()
+            self.require_current(p, fields, bool(p) and p.get("job", {}).get("state") == "Running")
+            draft = dict(prepare_check(self.home, fields), replaces=refuse_other_replacement(self, fields))
+        result = check(draft["vote"])
+        with self.lock:
+            self.setup_draft = dict(draft, result=result)
+        return "/setup?step=confirm"
+
     def apply(self, fields, files):
         from . import practical_forms
+        if fields.get("action") == "practical-check":
+            return self.check_validator(fields)
         with self.lock:
             p = self.profile()
             action = fields.get("action", "")
@@ -290,10 +332,7 @@ class Dashboard:
                     raise InputError("This was changed elsewhere since the page was opened. "
                                      "Check the values below and save again.")
             else:
-                if fields.get("revision") != (p["revision"] if p else ""):
-                    raise InputError("This form is out of date. Reload the page before saving.")
-                if running:
-                    raise InputError("A fetch is running. Open Overview to follow its progress.")
+                self.require_current(p, fields, running)
             if action == "switch":
                 try:
                     target = directory_for(self.home, fields.get("id", ""))

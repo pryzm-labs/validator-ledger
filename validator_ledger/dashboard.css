@@ -118,6 +118,11 @@ aside { width: 224px; background: var(--rail); color: var(--rail-text); position
 .readiness { list-style: none; margin: .7rem 0 .9rem; padding: 0; color: var(--text-muted); font-size: var(--size-2) }
 .readiness li::before { content: "·"; margin-right: .5rem }
 .folder-choice { margin: .6rem 0 }
+.period-choice { margin: .8rem 0 0 }
+.period-choice:has([value=custom]:not(:checked)) .period-months { display: none }
+.setup-found { font-size: var(--size-4) }
+.setup-actions { align-items: center }
+.setup-actions form { margin: 0 }
 .steps { list-style: none; counter-reset: step; display: flex; flex-wrap: wrap; gap: .4rem 1.4rem; margin: 0 0 1.1rem; padding: 0;
   color: var(--text-muted); font-size: var(--size-2) }
 .steps li { counter-increment: step; display: flex; align-items: center; gap: .45rem }
@@ -125,6 +130,9 @@ aside { width: 224px; background: var(--rail); color: var(--rail-text); position
   border: 1px solid var(--border-strong); font-size: var(--size-1); font-weight: 600; font-variant-numeric: tabular-nums }
 .steps li[aria-current] { color: var(--text); font-weight: 600 }
 .steps li[aria-current]::before { background: var(--accent); border-color: var(--accent); color: var(--on-accent) }
+.steps li.done:not([aria-current])::before { border-color: var(--accent); color: var(--accent) }
+.steps + .retrieval { padding-block: .8rem }
+.steps + .retrieval progress { height: .5rem; margin: .5rem 0 }
 .setup-next { margin: 0 0 .8rem; padding-left: 1.1rem }
 .setup-next li { margin: .25rem 0 }
 #forget form { display: inline-block; margin-right: 1rem }

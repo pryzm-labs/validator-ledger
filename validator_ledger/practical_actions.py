@@ -83,10 +83,9 @@ def submit(app, p, fields, files):
         return "/overview?retrieval=" + p["job"]["id"]
     if action == "p-validator-info":
         return "/settings?retrieval=" + refresh_validator_info(app, p) + "#validator-info"
-    if action == "p-setup-done":
-        p.pop("setup_pending", None)
-        write_profile(root, p)
-        return "/overview"
+    if action.startswith("p-setup-"):
+        from .practical_setup_steps import submit as setup_submit
+        return setup_submit(app, p, fields)
     if action == "p-financial-view":
         # A checkbox: present means results without your stake, absent means all stake.
         choice = fields.get("estimate", "")

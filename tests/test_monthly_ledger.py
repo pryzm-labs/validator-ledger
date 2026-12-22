@@ -45,7 +45,7 @@ def sources(*args):
 def build(web, root, last_month=MONTHS[-1]):
     with patch.object(practical_revenue, "capture_history", return_value=[]), \
             patch.object(practical_revenue, "source_data", sources):
-        web.post("/setup", "practical-create", dict(name="Synthetic ledger", directory=str(root),
+        web.add_validator(dict(name="Synthetic ledger", directory=str(root),
                  vote=VOTES["public-kurash"], start_month=MONTHS[0], end_month=last_month))
         finish_job(web, root)
 
