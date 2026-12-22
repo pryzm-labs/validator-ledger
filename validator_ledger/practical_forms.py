@@ -33,7 +33,8 @@ CAPITAL = {"p-capital-settings", "p-capital-position", "p-capital-cost", "p-capi
 
 # Saves that touch nothing a running fetch reads or writes, and that start no fetch and rebuild no statement.
 BUSY_ACTIONS = {"p-month", "p-fx", "p-recurring", "p-provider-selection", "p-vault-estimate", "p-pools",
-                "p-financial-view", "p-setup-done", "p-setup-costs", "p-setup-skip"}
+                "p-financial-view", "p-setup-done", "p-setup-costs", "p-setup-skip",
+                "p-setup-wallets"}
 WAIT = "A fetch is running. This can be saved when it finishes."
 
 
@@ -45,6 +46,8 @@ def home(action, fields):
         return "monthly", {"edit": "recurring"}
     if action == "p-setup-costs":
         return "setup", {"step": "costs"}
+    if action == "p-setup-wallets":
+        return "setup", {"step": "stake"}
     if action == "p-phase-bond":
         return "monthly", {}
     if action in {"p-period", "appearance"}:

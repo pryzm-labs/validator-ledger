@@ -2,14 +2,31 @@
 
 The profile's setup entry says how far the operator got. It is removed when setup ends.
 """
+from datetime import date, timedelta
+import re
+
 from . import practical_finance as finance
-from .dashboard_html import button, esc, form, page_destination
+from . import practical_stake as stake
+from .allocation import month_start
+from .claims import public_key
+from .dashboard_html import button, esc, form, input_field as field, page_destination
 from .dashboard_profile import InputError, write_profile
-from .practical_dashboard import loading, panel
+from .practical_dashboard import loading, panel, table
 from .practical_monthly import recurring_fields
 
-STEP_ORDER = ("costs", "result")
+STEP_ORDER = ("costs", "stake", "result")
 LABELS = {"validator": "Validator", "costs": "Costs and time", "stake": "Your stake (optional)", "result": "First result"}
+
+
+MOST_WALLETS = 50
+
+
+def today():
+    return date.today()
+
+
+def long_date(when):
+    return f"{when.day} {when:%B %Y}"
 
 
 def new_state():
@@ -87,11 +104,92 @@ def costs_page(root, profile):
                  + _skip("costs"))
 
 
+def parse_wallets(text, vote, taken):
+    """The new wallet addresses, one per line, in order. Blank lines, repeats and addresses in taken are left out."""
+    found = []
+    for number, line in enumerate(text.splitlines(), 1):
+        address = line.strip()
+        if not address or address in found:
+            continue
+        if address == vote:
+            raise InputError(f"Line {number} is the validator’s vote account, not a wallet.", field="addresses")
+        try:
+            found.append(public_key(address))
+        except ValueError:
+            raise InputError(f"Line {number} is not a valid wallet address.", field="addresses") from None
+    if not found:
+        raise InputError("Enter at least one wallet address, or choose Skip for now.", field="addresses")
+    if len(found) > MOST_WALLETS:
+        raise InputError(f"Enter up to {MOST_WALLETS} addresses at a time.", field="addresses")
+    return [address for address in found if address not in taken]
+
+
+def hold_wallets(root, profile, fields):
+    """Keep the wallets typed into setup in the profile until they can be registered. The caller saves the profile."""
+    known = stake.wallets(root, profile["vote"]) + profile.get("setup_wallets", [])
+    new = parse_wallets(fields.get("addresses", ""), profile["vote"], {row["address"] for row in known})
+    owned = fields.get("start_date", "").strip()
+    try:
+        since = date.fromisoformat(owned)
+        if since.isoformat() != owned:
+            raise ValueError
+    except ValueError:
+        raise InputError("Enter the date you have owned these wallets since.", field="start_date") from None
+    if since > today():
+        raise InputError("Owned since can’t be in the future.", field="start_date")
+    if fields.get("mine") != "yes":
+        raise InputError("Tick the box to confirm these wallets are yours.", field="mine")
+    numbers = [int(match.group(1)) for row in known if (match := re.fullmatch(r"Wallet ([0-9]{1,6})", row["label"]))]
+    first = max(numbers, default=0) + 1
+    declared = f"Declared as mine during setup on {long_date(today())}"
+    rows = [dict(address=address, label=f"Wallet {number}", start_date=owned, ownership_declaration=declared)
+            for number, address in enumerate(new, first)]
+    if rows:
+        profile["setup_wallets"] = profile.get("setup_wallets", []) + rows
+    return len(rows)
+
+
+def register_waiting(root, profile):
+    """Register the wallets held in the profile, then drop them from it. One already registered is left as it is."""
+    waiting = profile.get("setup_wallets")
+    if not waiting:
+        return []
+    known = {row["address"] for row in stake.wallets(root, profile["vote"])}
+    saved = [stake.save_wallet(root, profile["vote"], row) for row in waiting if row["address"] not in known]
+    profile.pop("setup_wallets")
+    write_profile(root, profile)
+    return saved
+
+
+def stake_page(root, profile):
+    waiting = profile.get("setup_wallets", [])
+    rows = [[esc(w["address"]), esc(w["label"]), esc(w["start_date"] or "Not set"), state]
+            for group, state in ((stake.wallets(root, profile["vote"]), "Added"), (waiting, "Waiting for the fetch to finish"))
+            for w in group]
+    early = long_date(month_start(profile["start_month"]).date() - timedelta(days=7))
+    listed = table(["Wallet", "Label", "Owned since", "Status"], rows) if rows else ""
+    return panel("Your wallets",
+        '<p>Add the wallets you stake from to see what your own stake earns. Only public addresses are needed.</p>'
+        + listed + form("p-setup-wallets",
+            '<label>Wallet addresses<textarea name="addresses" rows="4" required spellcheck="false" autocomplete="off" '
+            'aria-describedby="addresses-hint"></textarea></label>'
+            f'<p class="hint" id="addresses-hint">One address per line, up to {MOST_WALLETS}.</p>'
+            + '<div class="field-grid">' + field("Owned since", "start_date", "", "date", True, maximum=today().isoformat(),
+                                                  described_by="since-hint") + '</div>'
+            + f'<p class="hint" id="since-hint">Stake before this date isn’t counted. A date of {early} or earlier '
+              'covers the whole period.</p>'
+            + '<label class="check"><input type="checkbox" name="mine" value="yes" required>These wallets are mine</label>'
+            + '<div class="actions">' + button("Save and continue") + SKIP_BUTTON + '</div>')
+        + _skip("stake")
+        + '<p class="hint">Wallets with different dates can be added later on '
+          '<a href="/stake?view=wallets">Your stake → Wallets</a>.</p>')
+
+
 def result_page(root, profile):
     return panel("First result", form("p-setup-done", button("Open the dashboard")))
 
 
-PAGES = {"costs": costs_page, "result": result_page}
+PAGES = {"costs": costs_page, "stake": stake_page, "result": result_page}
 
 
 def page(step, root, profile, query):
@@ -122,6 +220,15 @@ def submit(app, p, fields):
         step = "costs"
         saved = finance.save_recurring(root, {key: fields[key] for key in finance.RECURRING_FIELDS if key in fields})
         p["setup"][step] = "done" if saved else "skipped"
+    elif action == "p-setup-wallets":
+        from .practical_jobs import settle_waiting_wallets
+        step = "stake"
+        hold_wallets(root, p, fields)
+        p["setup"][step] = "done"
+        write_profile(root, p)
+        if p.get("job", {}).get("state") != "Running":
+            settle_waiting_wallets(app, root, check=True)
+        return after(step)
     else:
         raise InputError("Choose a practical workspace action.")
     write_profile(root, p)

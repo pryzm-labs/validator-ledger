@@ -4,10 +4,12 @@ from threading import Event, Thread
 
 import pytest
 
+from tests.public_accounts import MARKET, OLD_WALLET, WALLET
 from tests.server import Forms, local_server
 from tests.test_dashboard import MONTH, add_and_finish, finish_job, synthetic_sources
 from validator_ledger import practical_finance as finance
-from validator_ledger import practical_revenue, practical_setup, validator_info
+from validator_ledger import practical_revenue, practical_setup, practical_stake, validator_info
+from validator_ledger import practical_setup_steps as steps
 from validator_ledger.dashboard_profile import VOTES, InputError, read_profile, write_profile
 from validator_ledger.dashboard_validators import read_list
 
@@ -369,3 +371,201 @@ def test_a_missing_key_stops_the_creation_before_anything_is_made(tmp_path, monk
         page = web.post("/setup?step=confirm", "practical-create", expected=400).decode()
         assert "needs both API keys" in page and KURASH in page
         assert read_list(tmp_path / "home") == []
+
+
+# Your stake, and wallets entered while a fetch runs
+
+OWNED = dict(start_date="2025-01-25", mine="yes")
+STAKE = "/setup?step=stake"
+
+
+@pytest.fixture
+def checks(monkeypatch):
+    """The wallet checks that were started, as lists of addresses."""
+    from validator_ledger import practical_capital_dashboard as capital
+    seen = []
+
+    def capture(root, vote, registry, progress, **kwargs):
+        if registry:
+            seen.append([w["address"] for w in registry])
+        return "Wallets checked."
+
+    monkeypatch.setattr(capital, "capture_wallet_sources", capture)
+    monkeypatch.setattr(capital, "capture_directed_history", lambda *a, **k: "")
+    return seen
+
+
+def settle(web):
+    """Wait for the running fetch and any check it starts when it ends."""
+    app = web.server.app
+    while app.worker and app.worker.is_alive():
+        app.worker.join(30)
+
+
+def registered(web):
+    return {w["address"]: w for w in practical_stake.wallets(web.server.app.root, KURASH)}
+
+
+def test_wallet_lines():
+    text = f"\n  {WALLET}  \n\n{OLD_WALLET}\n{WALLET}\n{MARKET}\n"
+    assert steps.parse_wallets(text, KURASH, {OLD_WALLET}) == [WALLET, MARKET]
+    many = [line for line in ("1" * 30 + a + b + "A" for a in "23456789" for b in "ABCDEFGHJK") if _is_key(line)]
+    for refused, message in (
+            (f"{WALLET}\n\nnot-a-wallet", "Line 3 is not a valid wallet address."),
+            (f"{KURASH}\n{WALLET}", "Line 1 is the validator’s vote account, not a wallet."),
+            ("\n".join(many[:51]), "Enter up to 50 addresses at a time."),
+            ("  \n", "Enter at least one wallet address, or choose Skip for now.")):
+        with pytest.raises(InputError) as error:
+            steps.parse_wallets(refused, KURASH, set())
+        assert (str(error.value), error.value.field) == (message, "addresses")
+    assert len(many) >= 51 and len(steps.parse_wallets("\n".join(many[:50]), KURASH, set())) == 50
+
+
+def _is_key(text):
+    from validator_ledger.claims import public_key
+    try:
+        return bool(public_key(text))
+    except ValueError:
+        return False
+
+
+@pytest.mark.parametrize("changes", [
+    dict(addresses=f"{WALLET}\nnot-a-wallet"), dict(start_date=""), dict(start_date="2999-01-01"),
+    dict(start_date="soon"), dict(mine="")])
+def test_a_refused_wallet_list_saves_nothing(fetched, changes):
+    fields = {"addresses": WALLET, **OWNED, **changes}
+    page = fetched.post(STAKE, "p-setup-wallets", fields, expected=400).decode()
+    assert WALLET in page.split("<textarea")[1].split("</textarea>")[0] and 'role="alert"' in page
+    assert '<ol class="steps"' in page and registered(fetched) == {}
+    assert "setup_wallets" not in read_profile(fetched.server.app.root) and state(fetched)["stake"] == "open"
+
+
+def test_labels_and_declaration(fetched, checks, monkeypatch):
+    from datetime import date
+    monkeypatch.setattr(steps, "today", lambda: date(2026, 12, 22))
+    root = fetched.server.app.root
+    practical_stake.save_wallet(root, KURASH, dict(address=MARKET, label="Wallet 1", ownership_declaration="Mine"))
+    fetched.post(STAKE, "p-setup-wallets", dict(OWNED, addresses=f"{MARKET}\n{WALLET}\n{OLD_WALLET}"))
+    settle(fetched)
+    saved = registered(fetched)
+    assert [saved[a]["label"] for a in (MARKET, WALLET, OLD_WALLET)] == ["Wallet 1", "Wallet 2", "Wallet 3"]
+    assert saved[MARKET]["ownership_declaration"] == "Mine" and saved[MARKET]["start_date"] is None
+    for address in (WALLET, OLD_WALLET):
+        assert saved[address]["ownership_declaration"] == "Declared as mine during setup on 22 December 2026"
+        assert saved[address]["start_date"] == "2025-01-25"
+
+
+def test_wallets_wait_for_the_fetch_then_get_one_check(fetching, checks):
+    web, release = fetching
+    assert location(web, STAKE, "p-setup-wallets", dict(OWNED, addresses=f"{WALLET}\n{OLD_WALLET}")) == "/setup?step=result"
+    page = web.get(STAKE).decode()
+    assert page.count("Waiting for the fetch to finish") == 2 and WALLET in page
+    assert registered(web) == {} and state(web)["stake"] == "done"
+    web.post(STAKE, "p-setup-wallets", dict(OWNED, addresses=MARKET))
+    app = web.server.app
+    release_only(web, release)
+    settle(web)
+    assert {a: w["label"] for a, w in registered(web).items()} == {WALLET: "Wallet 1", OLD_WALLET: "Wallet 2", MARKET: "Wallet 3"}
+    assert [sorted(c) for c in checks] == [sorted([WALLET, OLD_WALLET, MARKET])]
+    saved = read_profile(app.root)
+    assert "setup_wallets" not in saved and saved["job"]["kind"] == "wallets" and saved["job"]["state"] == "Complete"
+    assert "Waiting for the fetch" not in web.get(STAKE).decode()
+
+
+def release_only(web, release):
+    """End the held fetch without expecting the job that follows it to be over."""
+    try:
+        release()
+    except AssertionError:
+        pass
+
+
+def failing(monkeypatch):
+    def capture(*args, **kwargs):
+        raise OSError("Synthetic source failure")
+    monkeypatch.setattr(practical_revenue, "capture_history", capture)
+
+
+def test_wallets_are_registered_after_a_failed_fetch_without_a_check(tmp_path, monkeypatch, checks):
+    started, finish = Event(), Event()
+
+    def capture(*args, **kwargs):
+        started.set()
+        assert finish.wait(30)
+        raise OSError("Synthetic source failure")
+
+    monkeypatch.setattr(practical_revenue, "capture_history", capture)
+    with local_server(tmp_path / "home", require_login=False) as web:
+        try:
+            web.add_validator(dict(vote=KURASH, start_month=MONTH, end_month=MONTH))
+            assert started.wait(10)
+            web.post(STAKE, "p-setup-wallets", dict(OWNED, addresses=WALLET))
+        finally:
+            finish.set()
+        settle(web)
+        saved = read_profile(web.server.app.root)
+        assert saved["job"]["state"] == "Failed" and saved["job"]["kind"] == "revenue"
+        assert list(registered(web)) == [WALLET] and "setup_wallets" not in saved and checks == []
+
+
+def test_wallets_are_registered_when_the_validator_is_opened_again(tmp_path, monkeypatch, checks):
+    home = tmp_path / "home"
+    with local_server(home, require_login=False) as web:
+        add_and_finish(web, dict(vote=KURASH, start_month=MONTH, end_month=MONTH))
+        root = web.server.app.root
+    profile = read_profile(root)
+    steps.hold_wallets(root, profile, dict(OWNED, addresses=WALLET))
+    profile["job"]["state"] = "Running"
+    write_profile(root, profile)
+    with local_server(home, require_login=False) as web:
+        assert list(registered(web)) == [WALLET]
+        saved = read_profile(root)
+        assert "setup_wallets" not in saved and saved["job"]["state"] == "Interrupted" and checks == []
+
+
+def test_unreadable_waiting_wallets_do_not_stop_the_app(tmp_path):
+    home = tmp_path / "home"
+    with local_server(home, require_login=False) as web:
+        add_and_finish(web, dict(vote=KURASH, start_month=MONTH, end_month=MONTH))
+        root = web.server.app.root
+    write_profile(root, dict(read_profile(root), setup_wallets=[{"address": "damaged"}]))
+    with local_server(home, require_login=False) as web:
+        assert web.server.app.root == root and b"Overview" in web.get("/overview")
+        assert read_profile(root)["setup_wallets"] == [{"address": "damaged"}]
+
+
+def test_keys_removed_during_the_fetch_keep_the_result(fetching, checks, monkeypatch):
+    from validator_ledger import keys
+    web, release = fetching
+    web.post(STAKE, "p-setup-wallets", dict(OWNED, addresses=WALLET))
+
+    def refuse():
+        raise InputError("Validator Ledger needs both API keys to fetch data.")
+
+    monkeypatch.setattr(keys, "require", refuse)
+    release()
+    saved = read_profile(web.server.app.root)
+    assert saved["job"]["state"] == "Complete" and saved["job"]["kind"] == "revenue" and saved["revenue_digest"]
+    assert list(registered(web)) == [WALLET] and checks == []
+
+
+def test_wallets_saved_with_no_fetch_running_are_checked_at_once(fetched, checks):
+    fetched.post(STAKE, "p-setup-wallets", dict(OWNED, addresses=WALLET))
+    settle(fetched)
+    assert list(registered(fetched)) == [WALLET] and checks == [[WALLET]]
+
+
+def test_the_stake_step_can_be_skipped(fetched):
+    assert location(fetched, STAKE, "p-setup-skip") == "/setup?step=result"
+    assert state(fetched)["stake"] == "skipped"
+
+
+def test_the_suggested_date_covers_the_first_epoch(fetched):
+    from datetime import datetime, timezone
+    page = unescape(fetched.get(STAKE).decode())
+    assert "25 January 2025" in page and "Stake before this date isn’t counted." in page
+    assert 'name="start_date" type="date" value=""' in page              # their declaration, so never filled in
+    start, end = datetime(2025, 1, 31, tzinfo=timezone.utc), datetime(2025, 2, 2, tzinfo=timezone.utc)
+    covered = "operator-declared for the whole epoch"
+    assert practical_stake._owner_status(dict(start_date="2025-01-25"), start, end) == covered
+    assert practical_stake._owner_status(dict(start_date="2025-02-01"), start, end) != covered

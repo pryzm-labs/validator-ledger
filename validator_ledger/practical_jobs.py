@@ -67,8 +67,24 @@ def job(app, profile, kind, message, work, total=None):
                 app.retrieval_progress = dict(initial, state="Failed", message="The dashboard could not save the retrieval result. Check the workspace directory and retry.")
                 return
             app.retrieval_progress = None
+            settle_waiting_wallets(app, root, check=status["state"] == "Complete")
     app.worker = Thread(target=run, daemon=True)
     app.worker.start()
+
+
+def settle_waiting_wallets(app, root, *, check):
+    """Register wallets entered in setup while a fetch ran and, once there is a statement, check them together.
+    Call under app.lock with no fetch running. A failure is logged and leaves them waiting; it never undoes the fetch."""
+    from .practical_setup_steps import register_waiting
+    try:
+        profile = read_profile(root)
+        saved = register_waiting(root, profile)
+        if saved and check and profile.get("revenue_digest"):
+            refresh_wallets(app, profile, saved, refresh=False)
+    except InputError:
+        pass        # a key was removed meanwhile: the wallets are registered, and the next fetch reads them
+    except Exception as exc:
+        problems.record(app.home, "fetch", method="FETCH", job="wallets", error=exc, step="Registering setup wallets")
 
 
 def capture_delegation(root, vote, epochs, progress, *, reingest=False):

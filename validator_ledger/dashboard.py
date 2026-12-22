@@ -122,8 +122,8 @@ class Dashboard:
                 self.root = None      # the folder is listed with its reason; only the home or the port stops startup
 
     def close(self):
-        if self.worker and self.worker.is_alive():
-            self.worker.join()
+        while self.worker and self.worker.is_alive():
+            self.worker.join()      # a fetch can start one more job as it ends: the check of wallets added meanwhile
         if self.guard:
             self.guard.__exit__(None, None, None)
             self.guard = None
@@ -156,6 +156,10 @@ class Dashboard:
             if self.guard:
                 self.guard.__exit__(None, None, None)
             self.root, self.guard = root, guard
+            if p.get("setup_wallets"):
+                from .practical_jobs import settle_waiting_wallets
+                settle_waiting_wallets(self, root, check=False)
+                p = read_profile(root)
         return p
 
     def profile(self):
