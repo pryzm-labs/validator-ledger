@@ -94,15 +94,20 @@ def replaceable(profile):
 
 
 def failure_panel(profile):
-    """What stopped the first fetch and the ways on, or "" when it has not stopped or a statement exists."""
-    job = profile.get("job", {})
-    if not replaceable(profile) or job.get("state") not in {"Failed", "Interrupted"}:
+    """What stopped the fetch and the ways on, or "" when nothing is missing. Another job that ran since doesn't hide
+    that the first fetch never finished."""
+    job, saved = profile.get("job", {}), profile.get("revenue_digest")
+    stopped = job.get("state") in {"Failed", "Interrupted"} and job.get("kind") != "validator-info"
+    if not profile.get("setup") or job.get("state") == "Running" or (saved and not stopped):
         return ""
-    return ('<section class="panel" id="fetch-stopped"><h2>The fetch stopped</h2>'
-            f'<p class="notice" role="alert">{esc(job["message"])}</p>'
-            '<p>Trying again reuses what was already saved.</p><div class="actions setup-actions">'
+    title = "The fetch stopped" if stopped else "History has not been fetched yet"
+    return (f'<section class="panel" id="fetch-stopped"><h2>{title}</h2>'
+            + (f'<p class="notice" role="alert">{esc(job["message"])}</p>' if stopped else "")
+            + ("<p>Results may be incomplete until a fetch finishes. " if saved else "<p>")
+            + 'Trying again reuses what was already saved.</p><div class="actions setup-actions">'
             + form("p-setup-retry", button("Try again"))
-            + '<a href="/setup?step=replace">Change validator</a><a href="/settings#period">Change period</a></div></section>')
+            + ("" if saved else '<a href="/setup?step=replace">Change validator</a>')
+            + '<a href="/settings#period">Change period</a></div></section>')
 
 
 def _skip(step):
@@ -123,8 +128,8 @@ def costs_page(root, profile):
                  + _skip("costs"))
 
 
-def parse_wallets(text, vote, taken):
-    """The new wallet addresses, one per line, in order. Blank lines, repeats and addresses in taken are left out."""
+def parse_wallets(text, vote, taken=()):
+    """The wallet addresses, one per line, in order. Blank lines, repeats and addresses in taken are left out."""
     found = []
     for number, line in enumerate(text.splitlines(), 1):
         address = line.strip()
@@ -144,9 +149,11 @@ def parse_wallets(text, vote, taken):
 
 
 def hold_wallets(root, profile, fields):
-    """Keep the wallets typed into setup in the profile until they can be registered. The caller saves the profile."""
-    known = stake.wallets(root, profile["vote"]) + profile.get("setup_wallets", [])
-    new = parse_wallets(fields.get("addresses", ""), profile["vote"], {row["address"] for row in known})
+    """Keep the wallets typed into setup in the profile until they can be registered. The caller saves the profile.
+    One still waiting takes the new date. One already registered is left as it is; returns whether its date differs."""
+    saved = {row["address"]: row for row in stake.wallets(root, profile["vote"])}
+    waiting = {row["address"]: row for row in profile.get("setup_wallets", [])}
+    entered = parse_wallets(fields.get("addresses", ""), profile["vote"])
     owned = fields.get("start_date", "").strip()
     try:
         since = date.fromisoformat(owned)
@@ -158,14 +165,19 @@ def hold_wallets(root, profile, fields):
         raise InputError("Owned since can’t be in the future.", field="start_date")
     if fields.get("mine") != "yes":
         raise InputError("Tick the box to confirm these wallets are yours.", field="mine")
-    numbers = [int(match.group(1)) for row in known if (match := re.fullmatch(r"Wallet ([0-9]{1,6})", row["label"]))]
+    numbers = [int(match.group(1)) for row in (*saved.values(), *waiting.values())
+               if (match := re.fullmatch(r"Wallet ([0-9]{1,6})", row["label"]))]
     first = max(numbers, default=0) + 1
     declared = f"Declared as mine during setup on {long_date(today())}"
-    rows = [dict(address=address, label=f"Wallet {number}", start_date=owned, ownership_declaration=declared)
-            for number, address in enumerate(new, first)]
-    if rows:
-        profile["setup_wallets"] = profile.get("setup_wallets", []) + rows
-    return len(rows)
+    new = [address for address in entered if address not in saved and address not in waiting]
+    labels = {address: f"Wallet {number}" for number, address in enumerate(new, first)}
+    for address in entered:
+        if address not in saved:
+            label = labels.get(address) or waiting[address]["label"]
+            waiting[address] = dict(address=address, label=label, start_date=owned, ownership_declaration=declared)
+    if waiting:
+        profile["setup_wallets"] = list(waiting.values())
+    return any(address in saved and saved[address]["start_date"] != owned for address in entered)
 
 
 def register_waiting(root, profile):
@@ -244,11 +256,14 @@ def result_page(root, profile):
     return (overview.period_cards(recorded) + needs + ("" if running else _still_missing(root, profile, recorded)) + done)
 
 
+KEPT_DATE = ('<p class="notice" role="status">A wallet you entered was already added, so its ownership date was not changed. '
+             'Change it on <a href="/stake?view=wallets">Your stake → Wallets</a>.</p>')
 PAGES = {"costs": costs_page, "stake": stake_page, "result": result_page}
 
 
 def page(step, root, profile, query):
-    return steps(step, profile) + _progress(step, root, profile, query) + failure_panel(profile) + PAGES[step](root, profile)
+    return (steps(step, profile) + _progress(step, root, profile, query) + failure_panel(profile)
+            + (KEPT_DATE if query.get("kept") else "") + PAGES[step](root, profile))
 
 
 def continue_link(profile):
@@ -282,12 +297,12 @@ def submit(app, p, fields):
     elif action == "p-setup-wallets":
         from .practical_jobs import settle_waiting_wallets
         step = "stake"
-        hold_wallets(root, p, fields)
+        kept = hold_wallets(root, p, fields)
         p["setup"][step] = "done"
         write_profile(root, p)
         if p.get("job", {}).get("state") != "Running":
             settle_waiting_wallets(app, root, check=True)
-        return after(step)
+        return after(step) + ("&kept=1" if kept else "")
     else:
         raise InputError("Choose a practical workspace action.")
     write_profile(root, p)

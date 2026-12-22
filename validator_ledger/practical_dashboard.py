@@ -444,6 +444,11 @@ def render(section, root, profile, query, *, entered=None, error=""):
     notice = ""
     # The same failure as data, for Overview's needs-attention list: (message, link text, address).
     failure = None
+    if section == "overview" and not profile.get("revenue_digest"):
+        from .practical_setup_steps import failure_panel
+        ways_on = failure_panel(profile)
+        if ways_on:
+            return ways_on
     if job_status.get("state") in {"Failed", "Interrupted"}:
         latest = last_completed_utc_month()
         if job_status.get("kind") == "revenue" and profile["end_month"] > latest:
@@ -463,8 +468,7 @@ def render(section, root, profile, query, *, entered=None, error=""):
                       f'<a href="{href}">Retry from {esc(destination)}</a></p>')
         if not profile.get("revenue_digest") and (section in {"overview", "reports"} or (
                 section == "stake" and current_tab(query) == "scenarios")):
-            from .practical_setup_steps import failure_panel
-            return (section == "overview" and failure_panel(profile)) or notice
+            return notice
     elif job_status.get("state") == "Complete" and job_status.get("id") == query.get("retrieval") and query.get("retrieval"):
         notice = '<p class="retrieval-result" role="status">' + esc(job_status["message"]) + '</p>'
     capital_view = section == "stake" and query.get("view") == "capital"

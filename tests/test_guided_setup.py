@@ -464,6 +464,29 @@ def test_labels_and_declaration(fetched, checks, monkeypatch):
         assert saved[address]["start_date"] == "2025-01-25"
 
 
+def test_entering_a_waiting_wallet_again_corrects_its_date(fetching, checks):
+    web, release = fetching
+    web.post(STAKE, "p-setup-wallets", dict(OWNED, addresses=f"{WALLET}\n{OLD_WALLET}", start_date="2026-01-25"))
+    assert location(web, STAKE, "p-setup-wallets", dict(OWNED, addresses=f"{MARKET}\n{WALLET}")) == "/setup?step=result"
+    release_only(web, release)
+    settle(web)
+    assert {a: (w["label"], w["start_date"]) for a, w in registered(web).items()} == {
+        WALLET: ("Wallet 1", "2025-01-25"), OLD_WALLET: ("Wallet 2", "2026-01-25"), MARKET: ("Wallet 3", "2025-01-25")}
+
+
+def test_a_registered_wallet_keeps_its_date_and_the_page_says_so(fetched, checks):
+    fetched.post(STAKE, "p-setup-wallets", dict(OWNED, addresses=WALLET))
+    settle(fetched)
+    assert location(fetched, STAKE, "p-setup-wallets", dict(OWNED, addresses=WALLET)) == "/setup?step=result"
+    to = location(fetched, STAKE, "p-setup-wallets", dict(OWNED, addresses=f"{WALLET}\n{MARKET}", start_date="2024-01-25"))
+    settle(fetched)
+    saved = registered(fetched)
+    assert saved[WALLET]["start_date"] == "2025-01-25" and saved[MARKET]["start_date"] == "2024-01-25"
+    page = fetched.get(to).decode()
+    assert "already added, so its ownership date was not changed" in page
+    assert 'href="/stake?view=wallets">Your stake → Wallets</a>' in page
+
+
 def test_wallets_wait_for_the_fetch_then_get_one_check(fetching, checks):
     web, release = fetching
     assert location(web, STAKE, "p-setup-wallets", dict(OWNED, addresses=f"{WALLET}\n{OLD_WALLET}")) == "/setup?step=result"
@@ -680,14 +703,48 @@ def test_a_failed_first_fetch_offers_three_ways_on(failed, path):
     assert 'href="/settings#period">Change period</a>' in page
 
 
-def test_the_failure_choices_go_once_there_is_a_statement(fetched):
+@pytest.mark.parametrize("ended", ["Failed", "Interrupted"])
+def test_a_stopped_fetch_is_shown_beside_a_saved_statement(fetched, ended):
     root = fetched.server.app.root
     profile = read_profile(root)
-    profile["job"].update(state="Failed", message="Retrieval stopped. Last step: Checking wallets.")
+    profile["job"].update(state=ended, message="Retrieval stopped. Last step: Checking wallets.")
     write_profile(root, profile)
-    for path in (RESULT, "/overview"):
-        assert "p-setup-retry" not in Forms(fetched.get(path)).actions
+    for path in ("/setup?step=costs", STAKE, RESULT):
+        page = fetched.get(path).decode()
+        assert page.count("Retrieval stopped. Last step: Checking wallets.") == 1 and ">Try again</button>" in page
+        assert "Results may be incomplete" in page and 'href="/settings#period">Change period</a>' in page
+        assert "Change validator" not in page                    # it has a statement, so it can't be replaced
+    assert "9,000.00" in cards(fetched.get(RESULT).decode())
     assert "Retrieval stopped. Last step: Checking wallets." in fetched.get("/overview").decode()
+
+
+def test_a_period_whose_fetch_failed_does_not_pass_as_the_first_result(fetched, monkeypatch):
+    failing(monkeypatch)
+    fetched.post("/settings", "p-period", dict(name="Harbor", start_month="2025-03", end_month="2025-03"))
+    settle(fetched)
+    page = fetched.get(RESULT).decode()
+    assert "The fetch stopped" in page and ">Try again</button>" in page
+
+
+@pytest.mark.parametrize("path, action, fields", [
+    ("/stake?view=wallets", "p-wallet", dict(address=WALLET, label="Mine", ownership_declaration="Mine", start_date="2024-01-01")),
+    ("/settings", "p-validator-info", {})])
+def test_another_job_keeps_the_ways_on_after_a_failed_first_fetch(failed, path, action, fields):
+    failed.post(path, action, fields)
+    settle(failed)
+    assert read_profile(failed.server.app.root)["job"]["kind"] != "revenue"
+    for shown in ("/setup?step=costs", STAKE, RESULT, "/overview"):
+        page = failed.get(shown).decode()
+        assert "History has not been fetched yet" in page and ">Try again</button>" in page
+        assert 'href="/setup?step=replace">Change validator</a>' in page
+
+
+def test_a_failed_name_refresh_is_not_called_a_stopped_fetch(fetched):
+    root = fetched.server.app.root
+    profile = read_profile(root)
+    profile["job"].update(kind="validator-info", state="Failed", message="Validator info could not be read.")
+    write_profile(root, profile)
+    assert "p-setup-retry" not in Forms(fetched.get(RESULT)).actions
 
 
 def test_try_again_restarts_the_fetch_and_returns_to_the_open_step(failed, monkeypatch):
