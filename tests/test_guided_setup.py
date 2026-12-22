@@ -35,7 +35,7 @@ def test_startup_names_the_password_file_and_never_the_password(tmp_path, monkey
     monkeypatch.setattr(dashboard_http.Server, "serve_forever", stop)
     dashboard_http.serve(home, 0)
     printed = capsys.readouterr().out
-    assert f"Sign in as ledger with the password in {home.resolve()}/dashboard-access.txt" in printed
+    assert f"Sign in as ledger with the password in {home.resolve() / 'dashboard-access.txt'}" in printed
     assert "Open http://127.0.0.1:" in printed
     assert seen[0] and seen[0] not in printed
 
