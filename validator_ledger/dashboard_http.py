@@ -341,7 +341,7 @@ def serve(home, port, *, require_login=True):
             with Server(("127.0.0.1", port), Handler, require_login=require_login) as server:
                 server.app = app
                 access = owner_password(app.home, server.password) if require_login else nullcontext()
-                message = ("Sign in as ledger. Read dashboard-access.txt in your dashboard home."
+                message = (f"Sign in as ledger with the password in {app.home / 'dashboard-access.txt'}."
                            if require_login else "Login disabled. Access is available on this computer.")
                 with access:
                     print(f"{message} Open http://127.0.0.1:{server.server_port}", flush=True)

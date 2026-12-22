@@ -114,6 +114,7 @@
 !/tests/test_evidence.py
 !/tests/test_finance.py
 !/tests/test_forms.py
+!/tests/test_guided_setup.py
 !/tests/test_kamino_positions.py
 !/tests/test_kamino_sources.py
 !/tests/test_keys.py

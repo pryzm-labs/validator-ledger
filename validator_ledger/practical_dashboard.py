@@ -399,8 +399,11 @@ def wallet_editor(registry, query):
     registry_table = table(["Wallet", "Label", "From", "Until"], (
         ['<a href="/stake?view=wallets&amp;wallet=' + esc(w["address"]) + '#wallets">' + esc(w["address"]) + '</a>', esc(w["label"]), esc(w["start_date"]), esc(w["end_date"])]
         for w in registry)) if registry else '<p>No wallets registered.</p>'
+    hints = {"ownership_declaration": "declaration-hint", "start_date": "owned-from-hint"}
     registry_form = form("p-wallet", grid(*(field(title, key, current.get(key), "date" if key.endswith("_date") else "text",
-                         key in {"address", "label", "ownership_declaration"}) for title, key in wallet_fields)) + button("Save wallet"))
+                         key in {"address", "label", "ownership_declaration"}, described_by=hints.get(key)) for title, key in wallet_fields))
+        + '<p class="hint" id="declaration-hint">How you know this wallet is yours, for example “my staking wallet”.</p>'
+          '<p class="hint" id="owned-from-hint">Stake isn’t counted without an Owned from date.</p>' + button("Save wallet"))
     return (registry_table + '<p>Saving a new wallet checks staking providers and Kamino using its public address.</p>'
             + registry_form)
 
