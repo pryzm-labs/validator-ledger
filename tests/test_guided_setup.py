@@ -77,6 +77,15 @@ def test_period_choices():
             choose(refused, "2026-01")
 
 
+@pytest.mark.parametrize("entered, shown", [
+    ({}, "last"), (dict(start_month="2026-01", end_month="2026-01"), "last"),
+    (dict(start_month="2025-02", end_month="2026-01"), "twelve"), (dict(start_month="2024-11", end_month="2025-03"), "custom"),
+    (dict(period="custom", start_month="2026-01", end_month="2026-01"), "last"), (dict(period="twelve"), "twelve")])
+def test_the_period_shows_as_it_was_chosen(entered, shown):
+    page = practical_setup.check_form(entered, "2026-01")
+    assert [v for v in ("last", "twelve", "custom") if f'value="{v}" checked' in page] == [shown]
+
+
 @pytest.mark.parametrize("result, sentence, create, again", [
     ({}, "Northwind Validator", "Fetch history", False),
     (dict(name=None), "This is a vote account. It has no published name.", "Fetch history", False),

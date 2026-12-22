@@ -91,8 +91,11 @@ def _hidden(values, names):
 
 def check_form(entered, latest):
     folder = entered.get("directory", "")
-    # Months typed before a refusal, or confirmed earlier, are shown again as chosen months.
+    # Months from a refusal or an earlier check are shown as the choice that gives them.
     chosen = entered.get("period") or ("custom" if entered.get("start_month") else "last")
+    months = entered.get("start_month"), entered.get("end_month")
+    if chosen == "custom":
+        chosen = next((preset for preset in ("last", "twelve") if months == period_choice(dict(period=preset), latest)), chosen)
     choices = ''.join(f'<label class="check"><input type="radio" name="period" value="{value}"'
                       f'{" checked" if value == chosen else ""}>{label}</label>' for value, label in PERIODS)
     months = grid(*(field(label, key, entered.get(key) or latest, "month", maximum=latest, described_by="period-hint")

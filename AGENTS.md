@@ -21,7 +21,7 @@ The app runs on the Python standard library plus `python-dotenv`. Ask before add
 | Epoch → month → year | `allocation.py`, `amounts.py`, `practical_market_prices.py`, `practical_finance.py`, `practical_statement.py` |
 | Stake, matching and capital | `practical_stake*.py`, `practical_multi_stake.py`, `practical_directed_*.py`, `practical_sfdp.py`, `practical_kamino_*.py`, `practical_position_pnl.py` |
 | Server | `dashboard.py` (page shell, CLI), `dashboard_http.py` (loopback HTTP, sign-in, CSP, static files), `keys.py` (the two required API keys: startup and fetch gates) and `validator_info.py` (the validator's published name and icon, with the guarded icon download) |
-| Pages | `practical_dashboard.py` (routing and shared helpers), `practical_overview.py`, `practical_monthly.py`, `practical_stake_tabs.py`, `practical_capital_dashboard.py`, `practical_reports.py`, `practical_setup.py` |
+| Pages | `practical_dashboard.py` (routing and shared helpers), `practical_overview.py`, `practical_monthly.py`, `practical_stake_tabs.py`, `practical_capital_dashboard.py`, `practical_reports.py`, `practical_setup.py` (setup's first step: checking the address and creating the validator) and `practical_setup_steps.py` (its later steps, resuming, and wallets entered while a fetch runs) |
 | Saves and jobs | `practical_actions.py` (form saves), `practical_forms.py` (stamps and form homes), `practical_jobs.py` (background fetches) |
 | Front end | `dashboard.css` (one stylesheet with light and dark tokens) and small scripts such as `page-swap.js` and `month-picker.js` |
 | Tests | `tests/`, with `server.py` (a test server driven through the real forms) and `public_accounts.py` (public example addresses) |

@@ -41,6 +41,8 @@ Verification is done one epoch at a time from Reports & evidence.
 | **Solana RPC** (`api.mainnet-beta.solana.com`) | The vote account's current identity, then the validator-info record that identity signed: name, website, description and icon link | For labels only; never in a figure. A missing record, or more than one, shows as not published. Name, website and description are shortened to 80, 200 and 300 characters. |
 | **The icon link** (whatever site the validator lists) | The icon image | Downloaded only over `https` from a host on the public internet, rechecked after each of up to three redirects. At most 512 KB, and only PNG, JPEG, WebP or GIF, checked from the file's contents. SVG is never accepted. Anything else shows the initials instead. |
 
+**Check validator** in setup reads the vote account and the published name before anything is saved. It doesn't download the icon; that waits until you choose **Fetch history**. An address that belongs to something other than a vote account is refused. If Solana can't be reached, or no account is found, you can continue without the check.
+
 Published text that looks like a password or key is not shown. A failed read keeps the name and icon read before; if only the icon download fails and its link hasn't changed, the earlier icon stays. The whole icon download, redirects included, must finish within 30 seconds. None of this ever stops or changes a data fetch.
 
 ### Known differences between earnings sources

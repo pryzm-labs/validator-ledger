@@ -97,6 +97,8 @@ Keep `.env` out of backups you share. Git ignores it.
 - It never signs a transaction and never asks for a private key or seed phrase.
 - Each request carries only what that lookup needs: your vote account, one wallet address, an epoch or a position. Wallets are looked up one at a time, and the link between wallets and you stays on this computer.
 - Ownership of a wallet is your declaration. The chain shows who signed, not who owns.
+- **Check validator** in setup sends the vote account you typed to the public Solana RPC, before you confirm it. Nothing is saved and no icon is downloaded at that point.
+- Wallets you enter in setup while a fetch runs wait in the validator's own folder on this computer, and are registered when the fetch ends.
 - The validator's icon is downloaded from the site its on-chain info names. That site sees your IP address and which icon you asked for. The dashboard then serves the saved copy itself, so pages never load images from elsewhere.
 
 ## The privacy check
