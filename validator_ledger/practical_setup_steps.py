@@ -6,7 +6,9 @@ from datetime import date, timedelta
 import re
 
 from . import practical_finance as finance
+from . import practical_overview as overview
 from . import practical_stake as stake
+from . import practical_statement as model
 from .allocation import month_start
 from .claims import public_key
 from .dashboard_html import button, esc, form, input_field as field, page_destination
@@ -185,8 +187,44 @@ def stake_page(root, profile):
           '<a href="/stake?view=wallets">Your stake → Wallets</a>.</p>')
 
 
+def _entered(root, profile):
+    """What the operator has given so far, while there is no result to show yet."""
+    answers = profile["setup"]
+    costs = ("Costs entered" if finance.read_recurring(root) else
+             "Costs skipped" if answers.get("costs") == "skipped" else "Costs not entered yet")
+    count = len({row["address"] for row in stake.wallets(root, profile["vote"]) + profile.get("setup_wallets", [])})
+    wallets = (f'{count} {"wallet" if count == 1 else "wallets"} added' if count else
+               "Wallets skipped" if answers.get("stake") == "skipped" else "No wallets added yet")
+    return (f'<ul class="setup-next"><li>{costs} · <a href="{address("costs")}">Change</a></li>'
+            f'<li>{wallets} · <a href="{address("stake")}">Change</a></li></ul>')
+
+
+def _still_missing(root, profile, recorded):
+    """Overview's list, with each item leading to its setup step where it has one."""
+    items = []
+    for kind, sentence, link, target in overview.attention_items(root, profile, recorded):
+        if link == "Continue":
+            continue
+        items.append((kind, sentence, link, address("costs") if target == "/monthly#recurring" else target))
+    if not stake.wallets(root, profile["vote"]) and not profile.get("setup_wallets"):
+        items.append(("Note", overview.WALLETS_NOTE, "Add wallets", address("stake")))
+    return overview.attention(items)
+
+
 def result_page(root, profile):
-    return panel("First result", form("p-setup-done", button("Open the dashboard")))
+    running = profile.get("job", {}).get("state") == "Running"
+    if not profile.get("revenue_digest"):
+        waiting = "<p>Your first result appears here when the fetch finishes.</p>" if running else ""
+        return panel("What you have entered", waiting + _entered(root, profile))
+    done = form("p-setup-done", button("Open the dashboard"))
+    history = model.revenue(root, profile)
+    if not history["epochs"]:
+        return panel("No historical records for this period", '<p>Try another reporting period. '
+                     '<a href="/settings#period">Change the period</a></p>') + done
+    recorded = model.statement(root, profile, history)
+    unknown = all(row["operating_surplus_usd"] is None for row in recorded)
+    needs = "<p>Profit needs your costs. Until they are entered, only revenue is shown.</p>" if unknown else ""
+    return (overview.period_cards(recorded) + needs + ("" if running else _still_missing(root, profile, recorded)) + done)
 
 
 PAGES = {"costs": costs_page, "stake": stake_page, "result": result_page}

@@ -569,3 +569,77 @@ def test_the_suggested_date_covers_the_first_epoch(fetched):
     covered = "operator-declared for the whole epoch"
     assert practical_stake._owner_status(dict(start_date="2025-01-25"), start, end) == covered
     assert practical_stake._owner_status(dict(start_date="2025-02-01"), start, end) != covered
+
+
+# First result
+
+RESULT = "/setup?step=result"
+
+
+def cards(page):
+    return page.split('<div class="metric-grid overview-metrics">')[1].split("</div></div>")[0]
+
+
+def test_the_result_waits_with_what_was_entered(fetching):
+    web, release = fetching
+    page = web.get(RESULT).decode()
+    assert "data-retrieval=" in page and "metric-grid" not in page and "p-setup-done" not in page
+    assert "Costs not entered yet" in page and "No wallets added yet" in page
+    web.post("/setup?step=costs", "p-setup-skip")
+    web.post(STAKE, "p-setup-skip")
+    page = web.get(RESULT).decode()
+    assert "Costs skipped" in page and "Wallets skipped" in page
+    web.post("/setup?step=costs", "p-setup-costs", dict(mainnet_usd="1000"))
+    web.post(STAKE, "p-setup-wallets", dict(OWNED, addresses=f"{WALLET}\n{OLD_WALLET}"))
+    page = web.get(RESULT).decode()
+    assert "Costs entered" in page and "2 wallets added" in page
+    web.post("/setup?step=costs", "p-setup-skip")            # skipping again takes nothing away
+    assert "Costs entered" in web.get(RESULT).decode()
+
+
+def test_the_result_matches_overview(fetched):
+    # 90 SOL net at 100 USD is 9,000; less 1,000 of costs is 8,000; less 10 hours at 50 is 7,500.
+    fetched.post("/setup?step=costs", "p-setup-costs", dict(mainnet_usd="1000", testnet_usd="0", rpc_software_usd="0",
+                 other_usd="0", management_usd="0", monthly_hours="10", compensation_basis="hourly", hourly_usd="50"))
+    page = fetched.get(RESULT).decode()
+    for figure in ("9,000.00", "+8,000.00", "+7,500.00"):
+        assert figure in cards(page)
+    assert cards(page) == cards(fetched.get("/overview").decode())
+    assert "Profit needs your costs" not in page and "Finish setting up" not in page
+
+
+def test_skipping_everything_shows_revenue_and_no_profit(fetched):
+    fetched.post("/setup?step=costs", "p-setup-skip")
+    fetched.post(STAKE, "p-setup-skip")
+    page = fetched.get(RESULT).decode()
+    assert "9,000.00" in cards(page) and cards(page).count("No complete month yet") == 2 and "0.00 <" not in cards(page).replace("9,000.00", "")
+    assert "February 2025 has no costs or time entered." in page and "Profit needs your costs" in page
+    assert 'href="/setup?step=costs">Enter costs</a>' in page and 'href="/setup?step=stake">Add wallets</a>' in page
+    assert "Finish setting up" not in page
+
+
+def test_the_result_shows_while_stake_sources_are_still_read(fetched):
+    root = fetched.server.app.root
+    profile = read_profile(root)
+    profile["job"].update(state="Running")
+    write_profile(root, profile)
+    page = fetched.get(RESULT).decode()
+    assert "9,000.00" in cards(page) and "data-retrieval=" in page
+
+
+def test_an_empty_period_offers_another(tmp_path, monkeypatch):
+    def nothing(*args):
+        return ({}, {}, [], {}, *synthetic_sources()[4:])
+
+    monkeypatch.setattr(practical_revenue, "source_data", nothing)
+    with local_server(tmp_path / "home", require_login=False) as web:
+        add_and_finish(web, dict(vote=KURASH, start_month=MONTH, end_month=MONTH))
+        page = web.get(RESULT).decode()
+        assert "No historical records for this period" in page and "metric-grid" not in page
+        assert 'href="/settings#period">Change the period</a>' in page
+
+
+def test_open_the_dashboard_ends_setup(fetched):
+    assert ">Open the dashboard</button>" in fetched.get(RESULT).decode()
+    assert location(fetched, RESULT, "p-setup-done") == "/overview"
+    assert state(fetched) is None and redirected(fetched, "/") is None

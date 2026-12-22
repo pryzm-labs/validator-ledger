@@ -318,7 +318,7 @@ def attention_items(root, profile, recorded, *, failure=None):
         from .practical_setup_steps import address, first_open
         items.append(("Note", "Finish setting up", "Continue", address(first_open(profile))))
     elif profile.get("setup_pending"):
-        items.append(("Note", "Add your wallets to see what your own stake earns (optional).", "Add wallets", SETUP_ADDRESS))
+        items.append(("Note", WALLETS_NOTE, "Add wallets", SETUP_ADDRESS))
     return items
 
 
@@ -337,5 +337,6 @@ def attention(items, *, dismiss=""):
             f'<ul class="attention-list">{rows}</ul></section>')
 
 
+WALLETS_NOTE = "Add your wallets to see what your own stake earns (optional)."
 SETUP_ADDRESS = "/stake?view=wallets"
 SETUP_LINKS = {"Continue", "Add wallets"}        # the two setup notes, which can be dismissed
