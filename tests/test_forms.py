@@ -5,7 +5,7 @@ import pytest
 
 from tests.public_accounts import WALLET
 from tests.server import Forms, local_server
-from tests.test_dashboard import HISTORICAL_REVIEW, post_and_finish
+from tests.test_dashboard import HISTORICAL_REVIEW, add_and_finish, post_and_finish
 from tests.test_monthly_ledger import build, cells, filled, sources
 from validator_ledger.dashboard_profile import VOTES
 from urllib.parse import urlencode
@@ -296,7 +296,7 @@ def test_a_form_from_another_validator_is_refused(tmp_path, monkeypatch):
         build(web, north)
         month = Forms(web.get("/monthly?month=2025-02")).actions["p-month"]
         fetch = Forms(web.get("/settings")).actions["p-retrieve"]
-        post_and_finish(web, "/setup", "practical-create", dict(name="Harbor", vote=VOTES["public-chorus"],
+        add_and_finish(web, dict(name="Harbor", vote=VOTES["public-chorus"],
                         directory=str(harbor), start_month="2025-02", end_month="2025-04"))
         app = web.server.app
         assert app.root == harbor
@@ -479,7 +479,7 @@ def test_the_first_fetch_keeps_the_loading_screen(tmp_path, monkeypatch):
     monkeypatch.setattr(practical_revenue, "capture_history", capture)
     monkeypatch.setattr(practical_revenue, "source_data", sources)
     with local_server(tmp_path / "home") as web:
-        web.post("/setup", "practical-create", dict(name="First fetch", directory=str(tmp_path / "ledger"),
+        web.add_validator(dict(name="First fetch", directory=str(tmp_path / "ledger"),
                  vote=VOTES["public-kurash"], start_month="2025-02", end_month="2025-04"))
         try:
             assert started.wait(10)

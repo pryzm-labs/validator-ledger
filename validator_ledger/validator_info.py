@@ -148,7 +148,7 @@ def check(vote):
     """What an address is, before a validator is added: "vote", "other", "missing" or "unreachable".
     name_read is False when the published name could not be read, which is not the same as having none."""
     found = lookup(vote)
-    return dict(state=found["account"] or "unreachable", name=found["name"], identity=found["identity"],
+    return dict(state=found["account"] or "unreachable", name=_shown(found["name"]), identity=found["identity"],
                 name_read=not found["failed"] and found["problem"] in (None, NOT_PUBLISHED))
 
 

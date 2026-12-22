@@ -20,9 +20,9 @@ def chain(monkeypatch, *, name="Example validator", website="https://example.org
     def lookup(vote):
         calls.append(vote)
         if failed:
-            return dict(identity=None, name=None, website=None, details=None, icon_url=None,
+            return dict(account=None, identity=None, name=None, website=None, details=None, icon_url=None,
                         problem="Solana RPC could not be reached.", failed=True, responses=[])
-        return dict(identity=IDENTITY, name=name, website=website, details="Runs nodes.",
+        return dict(account="vote", identity=IDENTITY, name=name, website=website, details="Runs nodes.",
                     icon_url="https://images.example.org/v.png" if icon is not None else None,
                     problem=None, failed=False, responses=[])
     monkeypatch.setattr(info, "lookup", lookup)
@@ -38,7 +38,7 @@ def test_adding_a_validator_reads_its_name_and_icon(tmp_path, monkeypatch):
     calls = chain(monkeypatch)
     with local_server(tmp_path / "home") as web:
         root = add(web, KURASH)
-        assert calls == [KURASH] and info.read(root, vote=KURASH)["name"] == "Example validator"
+        assert calls == [KURASH, KURASH] and info.read(root, vote=KURASH)["name"] == "Example validator"
         assert info.icon_file(root, vote=KURASH) == (PNG, "image/png")
 
 

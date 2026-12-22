@@ -30,20 +30,13 @@ class Forms(HTMLParser):
             self.current = None
 
 
-def connected(port):
-    """A connection to the test server. A local firewall can stall one in a thousand; nothing is sent yet, so try again."""
-    for wait in (.5, .5, 1, 1, 1, 2, 2, 4):
-        try:
-            sock = socket.create_connection(("127.0.0.1", port), timeout=wait)
-            break
-        except TimeoutError:
-            continue
-        except socket.timeout:      # a separate class before Python 3.10
-            continue
-    else:
-        sock = socket.create_connection(("127.0.0.1", port), timeout=30)
-    sock.settimeout(30)
-    return sock
+def connected(server):
+    """The client end of a connection the server handles as it does an accepted one. A socket pair instead of
+    loopback TCP: some firewalls stall one local connection in a thousand, and the suite opens thousands."""
+    client, accepted = socket.socketpair()
+    client.settimeout(30)
+    server.process_request(accepted, ("127.0.0.1", 0))
+    return client
 
 
 class Browser:
@@ -54,7 +47,7 @@ class Browser:
     def request(self, method, path, body=None, headers=None):
         conn = HTTPConnection("127.0.0.1", self.server.server_port, timeout=30)
         try:
-            conn.sock = connected(self.server.server_port)
+            conn.sock = connected(self.server)
             headers = dict(headers or {})
             if self.authorization:
                 headers.setdefault("Authorization", self.authorization)
@@ -70,6 +63,19 @@ class Browser:
         return body
 
     def post(self, url, action, changes=None, uploads=(), expected=303):
+        status, response = self.submit(url, action, changes, uploads)
+        assert status == expected, response.decode()
+        return response
+
+    def add_validator(self, changes=None, expected=303):
+        """Step 1 of setup: check the address, then create. A refusal of either is returned with expected=400."""
+        status, response = self.submit("/setup", "practical-check", {"period": "custom", **(changes or {})})
+        if status == 303:
+            status, response = self.submit("/setup?step=confirm", "practical-create")
+        assert status == expected, response.decode()
+        return response
+
+    def submit(self, url, action, changes=None, uploads=()):
         fields = {**Forms(self.get(url)).actions[action], **(changes or {})}
         origin = "http://127.0.0.1:" + str(self.server.server_port)
         if uploads:
@@ -84,9 +90,7 @@ class Browser:
             mime = "multipart/form-data; boundary=" + boundary
         else:
             body, mime = urlencode(fields), "application/x-www-form-urlencoded"
-        status, response = self.request("POST", "/action", body, {"Content-Type": mime, "Origin": origin})
-        assert status == expected, response.decode()
-        return response
+        return self.request("POST", "/action", body, {"Content-Type": mime, "Origin": origin})
 
 
 @contextmanager

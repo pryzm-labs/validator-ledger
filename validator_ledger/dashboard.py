@@ -107,6 +107,7 @@ class Dashboard:
         self.token = secrets.token_urlsafe(32)
         self.worker = None
         self.retrieval_progress = None
+        self.setup_draft = None        # step 1 of setup, checked but not saved
         try:
             target = Path(json.loads(self.pointer.read_text(encoding="utf-8"))["directory"])
         except (OSError, ValueError, KeyError, TypeError):
@@ -200,7 +201,8 @@ class Dashboard:
             elif section == "setup":
                 from .practical_setup import onboarding
                 listed = read_list(self.home)
-                body = onboarding(self.home, entered, first_run=not listed, busy=running)
+                body = onboarding(self.home, entered, first_run=not listed, busy=running,
+                                  step=query.get("step", ""), draft=self.setup_draft)
                 if listed and not p:
                     body = ('<div class="page-destinations">' + page_destination("/validators", "All validators")
                             + '</div>' + body)
@@ -270,8 +272,31 @@ class Dashboard:
                 raise InputError("Open a validator before downloading records.")
             return download(self.root, p, query)
 
+    @staticmethod
+    def require_current(p, fields, running):
+        """For saves outside the open validator's own forms: the page is up to date and no fetch is running."""
+        if fields.get("revision") != (p["revision"] if p else ""):
+            raise InputError("This form is out of date. Reload the page before saving.")
+        if running:
+            raise InputError("A fetch is running. Open Overview to follow its progress.")
+
+    def check_validator(self, fields):
+        """Look the address up before anything is created. The lookup can take a while, so the lock is released for it."""
+        from .practical_setup import prepare_check
+        from .validator_info import check
+        with self.lock:
+            p = self.profile()
+            self.require_current(p, fields, bool(p) and p.get("job", {}).get("state") == "Running")
+            draft = prepare_check(self.home, fields)
+        result = check(draft["vote"])
+        with self.lock:
+            self.setup_draft = dict(draft, result=result)
+        return "/setup?step=confirm"
+
     def apply(self, fields, files):
         from . import practical_forms
+        if fields.get("action") == "practical-check":
+            return self.check_validator(fields)
         with self.lock:
             p = self.profile()
             action = fields.get("action", "")
@@ -290,10 +315,7 @@ class Dashboard:
                     raise InputError("This was changed elsewhere since the page was opened. "
                                      "Check the values below and save again.")
             else:
-                if fields.get("revision") != (p["revision"] if p else ""):
-                    raise InputError("This form is out of date. Reload the page before saving.")
-                if running:
-                    raise InputError("A fetch is running. Open Overview to follow its progress.")
+                self.require_current(p, fields, running)
             if action == "switch":
                 try:
                     target = directory_for(self.home, fields.get("id", ""))

@@ -176,4 +176,4 @@ def test_a_mode_saves_with_no_validator_open(tmp_path):
         send(web, dict(action="appearance", theme="dark", token=token), 303)
         assert read_theme(home) == "dark"
         page = web.get("/setup")
-        assert b'<html lang="en" data-theme="dark">' in page and b'value="practical-create"' in page   # still nothing open
+        assert b'<html lang="en" data-theme="dark">' in page and b'value="practical-check"' in page   # still nothing open

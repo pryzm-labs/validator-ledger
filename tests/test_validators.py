@@ -6,7 +6,7 @@ from threading import Event
 import pytest
 
 from tests.server import local_server
-from tests.test_dashboard import MONTH, finish_job, post_and_finish, synthetic_sources
+from tests.test_dashboard import MONTH, add_and_finish, finish_job, post_and_finish, synthetic_sources
 from validator_ledger import practical_revenue
 from validator_ledger.dashboard_profile import InputError, read_profile, write_profile
 from validator_ledger.dashboard_validators import (LIST_FILE, directory_for, display_name, forget, read_list,
@@ -25,8 +25,7 @@ def offline(monkeypatch):
 
 
 def add(web, vote, name="", directory=""):
-    post_and_finish(web, "/setup", "practical-create",
-                    dict(name=name, vote=vote, directory=directory, start_month=MONTH, end_month=MONTH))
+    add_and_finish(web, dict(name=name, vote=vote, directory=directory, start_month=MONTH, end_month=MONTH))
     return web.server.app.root
 
 
@@ -225,7 +224,7 @@ def test_first_run_page_and_defaults(tmp_path, monkeypatch):
         with monkeypatch.context() as keys:                 # never let the stand-in key reach a fetch
             keys.setattr(svt, "credential", lambda *a: "SYNTHETICKEYVALUE123")
             page = web.get("/").decode()
-            assert "SVT key found." in page and "SYNTHETICKEYVALUE123" not in page
+            assert "SVT key found." not in page and "SYNTHETICKEYVALUE123" not in page
             assert "No Birdeye key (BIRDEYE_API_KEY)." in page and "Both keys are required." in page
             keys.setattr(svt, "credential", lambda *a: None)
             keys.setattr(practical_market_prices, "credential", lambda: (_ for _ in ()).throw(ValueError("x")))
@@ -248,7 +247,7 @@ def test_first_run_page_and_defaults(tmp_path, monkeypatch):
 
 def test_rejected_add_returns_to_the_form_with_entered_values(tmp_path):
     with local_server(tmp_path / "home", require_login=False) as web:
-        page = web.post("/setup", "practical-create", dict(name="Northwind", vote="not-a-vote",
+        page = web.add_validator(dict(name="Northwind", vote="not-a-vote",
                         start_month=MONTH, end_month=MONTH), expected=400).decode()
         assert 'role="alert"' in page and "32-byte" in page
         assert 'value="Northwind"' in page and 'value="not-a-vote"' in page
@@ -263,8 +262,8 @@ def test_a_rejected_add_leaves_no_folder_it_created_behind(tmp_path):
         kept = tmp_path / "kept"
         kept.mkdir(mode=0o700)
         for folder in (made, kept):
-            web.post("/setup", "practical-create", dict(name="N" * 121, vote=KURASH, directory=str(folder),
-                     start_month=MONTH, end_month=MONTH), expected=400)
+            web.post("/setup", "practical-check", dict(vote=KURASH, directory=str(folder), period="last"))
+            web.post("/setup?step=confirm", "practical-create", dict(name="N" * 121), expected=400)
         assert not (tmp_path / "new").exists()          # created by the refused request, so removed
         assert kept.is_dir()                            # there before, so left alone
         assert read_list(tmp_path / "home") == []
@@ -277,7 +276,7 @@ def test_add_page_offers_nothing_during_a_fetch(tmp_path):
         profile["job"] = dict(profile["job"], state="Running", kind="wallets")
         write_profile(root, profile)
         page = web.get("/setup").decode()
-        assert "available when the current fetch finishes" in page and 'value="practical-create"' not in page
+        assert "available when the current fetch finishes" in page and 'value="practical-check"' not in page
 
 
 def test_steps_and_finish_setting_up(tmp_path, monkeypatch):
@@ -293,7 +292,7 @@ def test_steps_and_finish_setting_up(tmp_path, monkeypatch):
     with local_server(tmp_path / "home", require_login=False) as web:
         setup = web.get("/setup").decode()
         assert '<ol class="steps"' in setup and setup.count('aria-current="step"') == 1
-        web.post("/setup", "practical-create", dict(vote=KURASH, start_month=MONTH, end_month=MONTH))
+        web.add_validator(dict(vote=KURASH, start_month=MONTH, end_month=MONTH))
         try:
             assert started.wait(5)
             busy = web.get("/overview").decode()
@@ -402,7 +401,7 @@ def test_a_folder_that_is_not_private_returns_to_the_form(tmp_path):
     shared = tmp_path / "shared"
     shared.mkdir(mode=0o755)
     with local_server(tmp_path / "home", require_login=False) as web:
-        page = web.post("/setup", "practical-create", dict(name="Northwind", vote=KURASH, directory=str(shared),
+        page = web.add_validator(dict(name="Northwind", vote=KURASH, directory=str(shared),
                         start_month=MONTH, end_month=MONTH), expected=400).decode()
         assert "owner-only" in page and "Back button" not in page
         assert 'value="Northwind"' in page and f'value="{shared}"' in page

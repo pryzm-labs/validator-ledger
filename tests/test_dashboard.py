@@ -56,6 +56,12 @@ def post_and_finish(web, url, action, changes=None):
         finish_job(web, app.root)
 
 
+def add_and_finish(web, changes):
+    """Add a validator through setup's first step and wait for its fetch."""
+    web.add_validator(changes)
+    finish_job(web, web.server.app.root)
+
+
 def test_first_retrieval_replaces_empty_views_and_reports_live_work(tmp_path, monkeypatch):
     root = tmp_path / "new"
     started, count_known, advanced, finish = (Event() for _ in range(4))
@@ -72,7 +78,7 @@ def test_first_retrieval_replaces_empty_views_and_reports_live_work(tmp_path, mo
     monkeypatch.setattr(practical_revenue, "capture_history", capture)
     monkeypatch.setattr(practical_revenue, "source_data", synthetic_sources)
     with local_server(tmp_path / "home") as web:
-        web.post("/setup", "practical-create", dict(name="Public progress control", directory=str(root),
+        web.add_validator(dict(name="Public progress control", directory=str(root),
                  vote=VOTES["public-kurash"], start_month=MONTH, end_month=MONTH))
         try:
             assert started.wait(5)
@@ -263,7 +269,7 @@ def synthetic_sources(*args):
 def synthetic_example(web, root, *, last_month=MONTH, source_data=synthetic_sources):
     with patch.object(practical_revenue, "capture_history", return_value=[]), \
             patch.object(practical_revenue, "source_data", source_data):
-        web.post("/setup", "practical-create", dict(name="Synthetic dependency example", directory=str(root),
+        web.add_validator(dict(name="Synthetic dependency example", directory=str(root),
                  vote=VOTES["public-kurash"], start_month=MONTH, end_month=last_month))
         finish_job(web, root)
     web.post("/monthly?month=" + last_month, "p-month", dict(mainnet_usd="500", testnet_usd="200", management_usd="200",
