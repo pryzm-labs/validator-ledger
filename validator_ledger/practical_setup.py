@@ -146,7 +146,8 @@ def confirmation(home, draft, latest):
     go = "Fetch history" if state == "vote" else "Continue without checking"
     return panel("Validator", found + table(["Detail", "Value"], facts, row_headers=True) + listed
                  + '<div class="actions setup-actions">' + again
-                 + form("practical-create", _hidden(draft, (*CREATE_FIELDS, "replaces")) + button(go))
+                 + form("practical-create", _hidden(draft, (*CREATE_FIELDS, "replaces"))
+                        + button(go, busy="Starting the fetch…"))
                  + '<a href="/setup?step=edit">Change</a></div>')
 
 
@@ -218,6 +219,7 @@ def create(app, fields, demo):
             except OSError:
                 break
         raise
+    app.setup_created = None if demo else (dict(fields), app.root)
     if replaces:
         forget(app.home, replaces)        # last, so a refused creation keeps the validator it was to replace
     return location
@@ -246,6 +248,7 @@ def _create(app, root, prepared, demo, carried):
         finance.save_month(root, entry)
     retrieve(app, p, include_stake=True)
     app.setup_draft = None
+    app.setup_check += 1
     if not demo:
         return address(first_open(p))
     return "/overview?retrieval=" + p["job"]["id"]

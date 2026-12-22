@@ -143,6 +143,37 @@ def test_the_check_does_not_hold_the_dashboard(tmp_path, monkeypatch):
             sent.join()
 
 
+@pytest.mark.parametrize("then", ["check", "create"])
+def test_an_abandoned_slow_check_never_replaces_a_newer_one(tmp_path, monkeypatch, then):
+    asked, release, landed = Event(), Event(), []
+
+    def check(vote):
+        if vote == CHORUS:
+            asked.set()
+            assert release.wait(20)
+        return dict(FOUND, name="Slow Validator" if vote == CHORUS else "Northwind Validator")
+
+    monkeypatch.setattr(validator_info, "check", check)
+    with local_server(tmp_path / "home", require_login=False) as web:
+        app = web.server.app
+        fields = {**Forms(web.get("/setup")).actions["practical-check"], "vote": CHORUS}
+        slow = Thread(target=lambda: landed.append(app.apply(fields, {})))
+        slow.start()
+        try:
+            assert asked.wait(10)
+            newer = confirm(web, period="custom", start_month=MONTH, end_month=MONTH).decode()
+            assert "Northwind Validator" in newer
+            if then == "create":
+                web.post("/setup?step=confirm", "practical-create")
+                finish_job(web, app.root)
+        finally:
+            release.set()
+            slow.join()
+        assert landed == ["/setup"]              # the old request doesn't open a confirmation for another address
+        page = web.get("/setup?step=confirm").decode()
+        assert "Slow Validator" not in page and ("Northwind Validator" in page) == (then == "check")
+
+
 def test_change_keeps_what_was_typed(tmp_path, monkeypatch):
     checked(monkeypatch)
     with local_server(tmp_path / "home", require_login=False) as web:
@@ -198,6 +229,26 @@ def test_a_created_validator_uses_the_confirmed_values(tmp_path, monkeypatch):
         assert (saved["name"], saved["vote"], saved["start_month"], saved["end_month"]) == (
             "Harbor", KURASH, "2024-11", "2025-02")
         assert web.server.app.setup_draft is None
+
+
+def test_fetch_history_sent_twice_opens_the_validator_it_made(tmp_path, monkeypatch):
+    checked(monkeypatch)
+    with local_server(tmp_path / "home", require_login=False) as web:
+        app = web.server.app
+        page = confirm(web, period="custom", start_month=MONTH, end_month=MONTH)
+        assert b'data-busy="Starting the fetch\xe2\x80\xa6">Fetch history</button>' in page
+        sent = Forms(page).actions["practical-create"]
+        assert app.apply(dict(sent), {}) == "/setup?step=costs"
+        assert app.apply(dict(sent), {}) == "/setup?step=costs"
+        assert len(read_list(app.home)) == 1
+        finish_job(web, app.root)
+        assert app.apply(dict(sent), {}) == "/setup?step=costs"          # and once the fetch has ended
+        with pytest.raises(InputError, match="out of date"):
+            app.apply(dict(sent, vote=CHORUS), {})                       # another answer is still refused
+        web.post("/setup?step=result", "p-setup-done")
+        with pytest.raises(InputError, match="out of date"):
+            app.apply(dict(sent), {})
+        assert len(read_list(app.home)) == 1
 
 
 # Costs and time, and finding the way back
@@ -648,6 +699,36 @@ def test_skipping_everything_shows_revenue_and_no_profit(fetched):
     assert "February 2025 has no costs or time entered." in page and "Profit needs your costs" in page
     assert 'href="/setup?step=costs">Enter costs</a>' in page and 'href="/setup?step=stake">Add wallets</a>' in page
     assert "Finish setting up" not in page
+
+
+COSTS = dict(mainnet_usd="1000", testnet_usd="0", rpc_software_usd="0", other_usd="0")
+NEEDS_COSTS = "Profit needs your costs. Until they are entered, only revenue is shown."
+NEEDS_PRICE = "Profit needs a SOL price in USD, which is missing for this period."
+NEEDS_BOTH = "Profit needs your costs and a SOL price in USD. Both are missing for this period."
+
+
+@pytest.mark.parametrize("costs, priced, needs", [
+    (dict(COSTS, management_usd="0"), False, NEEDS_PRICE),
+    (dict(COSTS, management_estimate_pct="5"), False, NEEDS_PRICE),      # a percentage fee waits for the price alone
+    (dict(COSTS, management_usd="0"), True, None),
+    (dict(mainnet_usd="1000"), True, NEEDS_COSTS),
+    (dict(mainnet_usd="1000"), False, NEEDS_BOTH),
+    (None, False, NEEDS_BOTH),
+])
+def test_the_result_says_what_profit_still_needs(tmp_path, monkeypatch, costs, priced, needs):
+    sources = list(synthetic_sources())
+    if not priced:
+        sources[3] = {}
+    monkeypatch.setattr(practical_revenue, "source_data", lambda *a: tuple(sources))
+    checked(monkeypatch)
+    with local_server(tmp_path / "home", require_login=False) as web:
+        add_and_finish(web, dict(vote=KURASH, start_month=MONTH, end_month=MONTH))
+        if costs:
+            web.post("/setup?step=costs", "p-setup-costs", costs)
+        page = web.get(RESULT).decode()
+    assert "90.00 SOL" in cards(page)
+    assert [line for line in (NEEDS_COSTS, NEEDS_PRICE, NEEDS_BOTH) if line in page] == ([needs] if needs else [])
+    assert page.count("Profit needs") == (1 if needs else 0)
 
 
 def test_the_result_shows_while_stake_sources_are_still_read(fetched):

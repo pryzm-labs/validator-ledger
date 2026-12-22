@@ -108,6 +108,8 @@ class Dashboard:
         self.worker = None
         self.retrieval_progress = None
         self.setup_draft = None        # step 1 of setup, checked but not saved
+        self.setup_check = 0           # the newest address check; an older one that ends later is dropped
+        self.setup_created = None      # the confirmation that made the open validator, and its folder
         try:
             target = Path(json.loads(self.pointer.read_text(encoding="utf-8"))["directory"])
         except (OSError, ValueError, KeyError, TypeError):
@@ -305,8 +307,12 @@ class Dashboard:
             p = self.profile()
             self.require_current(p, fields, bool(p) and p.get("job", {}).get("state") == "Running")
             draft = dict(prepare_check(self.home, fields), replaces=refuse_other_replacement(self, fields))
+            self.setup_check += 1
+            number = self.setup_check
         result = check(draft["vote"])
         with self.lock:
+            if number != self.setup_check:
+                return "/setup"        # another check, or a new validator, has taken its place
             self.setup_draft = dict(draft, result=result)
         return "/setup?step=confirm"
 
@@ -332,6 +338,10 @@ class Dashboard:
                     raise InputError("This was changed elsewhere since the page was opened. "
                                      "Check the values below and save again.")
             else:
+                if action == "practical-create" and p and self.setup_created == (fields, self.root):
+                    from .practical_setup_steps import address, first_open
+                    if p.get("setup"):
+                        return address(first_open(p))      # the same confirmation sent twice: it was already done
                 self.require_current(p, fields, running)
             if action == "switch":
                 try:

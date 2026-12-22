@@ -240,6 +240,21 @@ def _still_missing(root, profile, recorded):
     return overview.attention(items)
 
 
+def _profit_needs(recorded):
+    """What keeps every month without a profit: costs still to enter, a SOL price, or both. A percentage management fee
+    in a month with no price waits for the price, not for the operator."""
+    if any(row["operating_surplus_usd"] is not None for row in recorded):
+        return ""
+    unpriced = any(row["net"] is not None and row["net_usd"] is None for row in recorded)
+    costs = any(key in finance.EXPENSE_FIELDS and (key != "management_usd" or row["net_usd"] is not None)
+                for row in recorded for key in row["missing_expenses"])
+    if costs and unpriced:
+        return "<p>Profit needs your costs and a SOL price in USD. Both are missing for this period.</p>"
+    if unpriced:
+        return "<p>Profit needs a SOL price in USD, which is missing for this period.</p>"
+    return "<p>Profit needs your costs. Until they are entered, only revenue is shown.</p>" if costs else ""
+
+
 def result_page(root, profile):
     running = profile.get("job", {}).get("state") == "Running"
     if not profile.get("revenue_digest"):
@@ -251,9 +266,7 @@ def result_page(root, profile):
         return panel("No historical records for this period", '<p>Try another reporting period. '
                      '<a href="/settings#period">Change the period</a></p>') + done
     recorded = model.statement(root, profile, history)
-    unknown = all(row["operating_surplus_usd"] is None for row in recorded)
-    needs = "<p>Profit needs your costs. Until they are entered, only revenue is shown.</p>" if unknown else ""
-    return (overview.period_cards(recorded) + needs + ("" if running else _still_missing(root, profile, recorded)) + done)
+    return (overview.period_cards(recorded) + _profit_needs(recorded) + ("" if running else _still_missing(root, profile, recorded)) + done)
 
 
 KEPT_DATE = ('<p class="notice" role="status">A wallet you entered was already added, so its ownership date was not changed. '
